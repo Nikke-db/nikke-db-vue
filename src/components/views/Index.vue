@@ -8,14 +8,13 @@
       <n-p>Last Update: {{ updates[updates.length-1].date }}</n-p>
 
       <n-alert type="info" class="ytb">
-        <iframe class="ytb-iframe" src="https://www.youtube.com/embed/h5eR27Gle1U" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+        <iframe class="ytb-iframe" src="https://www.youtube.com/embed/WLio2du0oWo" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
       </n-alert>
 
       <n-divider />
 
       <n-alert type="info">
-        Anniversary gallery when the event is over. <br/>
-        I wanted to add the spanish language but there's literally no difference in the Nikke names except for ark ranger black, compared to english names, so maybe in a while if they do a big translation patch.
+        Sorry for being late. November is really tiresome at work and that virus in level's infinite launcher really did not make me want to boot the game on patch days.
       </n-alert>
 
       <n-divider />
