@@ -35,6 +35,11 @@ export default defineConfig({
         target: 'https://opencode.ai',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/opencode-go/, '')
+      },
+      '/zai-proxy': {
+        target: 'https://api.z.ai',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/zai-proxy/, '')
       }
     }
   }

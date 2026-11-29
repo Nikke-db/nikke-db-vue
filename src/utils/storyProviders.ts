@@ -195,8 +195,8 @@ export function parseZaiKeyPlan(raw: unknown): ZaiKeyPlan {
 }
 
 const ZAI_CHAT_URLS: Record<ZaiKeyPlan, string> = {
-  payg: 'https://api.z.ai/api/paas/v4/chat/completions',
-  coding: 'https://api.z.ai/api/coding/paas/v4/chat/completions'
+  payg: '/zai-proxy/api/paas/v4/chat/completions',
+  coding: '/zai-proxy/api/coding/paas/v4/chat/completions'
 }
 
 const ZAI_MODEL_IDS = [
