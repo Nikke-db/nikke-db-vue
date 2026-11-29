@@ -237,6 +237,7 @@ import personaonfrontline from '@/utils/json/Gallery/personaonfrontline.json'
 import greatvillainunion from '@/utils/json/Gallery/greatvillainunion.json'
 import coinrushshowdown from '@/utils/json/Gallery/coinrushshowdown.json'
 import littlewitchtrick from '@/utils/json/Gallery/littlewitchtrick.json'
+import marian from '@/utils/json/Gallery/marian.json'
 
 
 const market = useMarket()
@@ -335,7 +336,8 @@ const buttonListEvents = [
   { data: personaonfrontline },
   { data: greatvillainunion },
   { data: coinrushshowdown },
-  { data: littlewitchtrick }
+  { data: littlewitchtrick },
+  { data: marian }
 ] as buttonInterface[]
 
 const buttonListOther = [

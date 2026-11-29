@@ -403,6 +403,17 @@
     "fr": "Delta : Voleur ninja"
   },
   {
+    "id": "c023_01",
+    "name": "Delta: Ninja Thief Undercover Santa",
+    "ko": "델타 : 닌자 시프 언더커버 산타",
+    "jp": "デルタ：ニンジャシーフ アンダーカバーサンタ",
+    "tw": "德爾塔：怪盜忍者 聖夜潛行",
+    "cn": "德尔塔：怪盗忍者 圣夜潜行",
+    "de": "Delta: Ninja-Dieb Undercover-Weihnachtsmann",
+    "th": "เดลต้า: จอมโจรนินจา ซานต้าซ่อนตัว",
+    "fr": "Delta : Voleur ninja Père Noël infiltré"
+  },
+  {
     "name": "Poli",
     "id": "c030",
     "ko": "폴리",
@@ -3700,6 +3711,11 @@
     "fr": "Sky"
   },
   {
+    "name": "Sky on the Rock",
+    "id": "skyontherock",
+    "f": "EventScene_skyontherock_01"
+  },
+  {
     "name": "Cielo",
     "id": "c531",
     "ko": "시엘로",
@@ -5115,6 +5131,10 @@
     "id": "c9042"
   },
   {
+    "name": "Sephie",
+    "id": "c9045"
+  },
+  {
     "name": "Rian",
     "id": "c905",
     "ko": "리안",
@@ -5829,6 +5849,16 @@
   {
     "name": "Maid in Valentine",
     "id": "maidinvalentine"
+  },
+  {
+    "name": "Maria-N 1",
+    "id": "marian",
+    "f": "EventScene_marian_01"
+  },
+  {
+    "name": "Maria-N 2",
+    "id": "marian2",
+    "f": "EventScene_Marian_16_3"
   },
   {
     "name": "Boss: Nihilister",
