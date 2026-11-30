@@ -1,4 +1,4 @@
-import counselingSessionsJson from '@/utils/json/counselingSessions.json'
+import { globalParams } from '@/utils/enum/globalParams'
 import { formatChoiceAsUserTurn } from '@/utils/chatUtils'
 
 export type CounselingBackground = {
@@ -61,6 +61,10 @@ export type CounselingMenuCharacter = {
   id: string
   selection: string
   sessions: CounselingMenuSession[]
+}
+
+export type CounselingIndex = {
+  characters: CounselingMenuCharacter[]
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
@@ -287,7 +291,157 @@ export const parseCounselingCatalog = (input: unknown): CounselingCatalog => {
   return { characters }
 }
 
-export const counselingCatalog = parseCounselingCatalog(counselingSessionsJson)
+const resolveCounselingDataBaseUrl = (): string => {
+  const configured = import.meta.env.VITE_COUNSELING_DATA_URL || globalParams.COUNSELING_DATA
+
+  return configured.endsWith('/') ? configured : `${configured}/`
+}
+
+const parseMenuSession = (value: unknown): CounselingMenuSession => {
+  if (!isRecord(value)) {
+    throw new Error('Counseling index session must be an object')
+  }
+
+  const id = requiredString(value.id, 'index session id')
+
+  return {
+    id,
+    label: requiredString(value.label, `${id} label`),
+    blurb: requiredString(value.blurb, `${id} blurb`)
+  }
+}
+
+const parseMenuCharacter = (value: unknown): CounselingMenuCharacter => {
+  if (!isRecord(value)) {
+    throw new Error('Counseling index character must be an object')
+  }
+
+  const name = requiredString(value.name, 'index character name')
+  if (!Array.isArray(value.sessions) || value.sessions.length === 0) {
+    throw new Error(`Counseling index ${name} has no sessions`)
+  }
+
+  const sessions = value.sessions.map((session) => parseMenuSession(session))
+  const ids = new Set<string>()
+  for (const session of sessions) {
+    if (ids.has(session.id)) {
+      throw new Error(`Counseling index ${name} repeats session ${session.id}`)
+    }
+    ids.add(session.id)
+  }
+
+  return {
+    name,
+    id: requiredString(value.id, `${name} id`),
+    selection: requiredString(value.selection, `${name} selection`),
+    sessions
+  }
+}
+
+export const parseCounselingIndex = (input: unknown): CounselingIndex => {
+  if (!isRecord(input) || !Array.isArray(input.characters) || input.characters.length === 0) {
+    throw new Error('Counseling index needs a characters array')
+  }
+
+  const characters = input.characters.map((character) => parseMenuCharacter(character))
+  const names = new Set<string>()
+  const characterIds = new Set<string>()
+  const sessionIds = new Set<string>()
+
+  for (const character of characters) {
+    const key = character.name.toLowerCase()
+    if (names.has(key)) {
+      throw new Error(`Counseling index repeats character ${character.name}`)
+    }
+    if (characterIds.has(character.id)) {
+      throw new Error(`Counseling index repeats character id ${character.id}`)
+    }
+    names.add(key)
+    characterIds.add(character.id)
+
+    for (const session of character.sessions) {
+      if (sessionIds.has(session.id)) {
+        throw new Error(`Counseling index repeats session ${session.id}`)
+      }
+      sessionIds.add(session.id)
+    }
+  }
+
+  return { characters }
+}
+
+export const parseCounselingCharacter = parseCharacter
+
+let cachedIndex: CounselingIndex | null = null
+let pendingIndexPromise: Promise<CounselingIndex> | null = null
+const cachedCharacters = new Map<string, CounselingCharacter>()
+const pendingCharacterPromises = new Map<string, Promise<CounselingCharacter>>()
+
+export const loadCounselingIndex = async (): Promise<CounselingIndex> => {
+  if (cachedIndex) return cachedIndex
+  if (pendingIndexPromise) return pendingIndexPromise
+
+  const url = `${resolveCounselingDataBaseUrl()}index.json`
+  pendingIndexPromise = (async () => {
+    const response = await fetch(url)
+    if (!response.ok) {
+      throw new Error(`Failed to fetch counseling index (${response.status})`)
+    }
+    const data: unknown = await response.json()
+    const parsed = parseCounselingIndex(data)
+    cachedIndex = parsed
+
+    return parsed
+  })().catch((error) => {
+    pendingIndexPromise = null
+    throw error
+  })
+
+  return pendingIndexPromise
+}
+
+export const loadCounselingCharacter = async (characterId: string): Promise<CounselingCharacter> => {
+  const existing = cachedCharacters.get(characterId)
+  if (existing) return existing
+
+  const pending = pendingCharacterPromises.get(characterId)
+  if (pending) return pending
+
+  const url = `${resolveCounselingDataBaseUrl()}characters/${encodeURIComponent(characterId)}.json`
+  const promise = (async () => {
+    const response = await fetch(url)
+    if (!response.ok) {
+      throw new Error(`Failed to fetch counseling sessions for ${characterId} (${response.status})`)
+    }
+    const data: unknown = await response.json()
+    const parsed = parseCounselingCharacter(data)
+    if (parsed.id !== characterId) {
+      throw new Error(`Counseling character mismatch: expected ${characterId}, got ${parsed.id}`)
+    }
+    cachedCharacters.set(characterId, parsed)
+
+    return parsed
+  })().catch((error) => {
+    pendingCharacterPromises.delete(characterId)
+    throw error
+  })
+
+  pendingCharacterPromises.set(characterId, promise)
+
+  return promise
+}
+
+export const findCounselingIndexSession = (
+  index: CounselingIndex,
+  sessionId: string
+): { character: CounselingMenuCharacter; session: CounselingMenuSession } | null => {
+  for (const character of index.characters) {
+    const session = character.sessions.find((entry) => entry.id === sessionId)
+    if (session) return { character, session }
+  }
+
+  return null
+}
 
 export const counselingMenu = (catalog: CounselingCatalog): CounselingMenuCharacter[] => {
   return catalog.characters.map((character) => ({

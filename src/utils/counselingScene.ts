@@ -1,4 +1,4 @@
-import { counselingCatalog, findCounselingSession, type CounselingCharacter, type CounselingSession } from '@/utils/counselingScript'
+import { findCounselingIndexSession, loadCounselingIndex, type CounselingCharacter, type CounselingSession } from '@/utils/counselingScript'
 
 declare const counselingSessionIdBrand: unique symbol
 
@@ -10,6 +10,7 @@ declare const counselingSceneAnchorBrand: unique symbol
 
 export type CounselingSceneAnchor = {
   readonly sessionId: CounselingSessionId
+  readonly characterName: string
 } & {
   readonly [counselingSceneAnchorBrand]: true
 }
@@ -246,34 +247,29 @@ const renderCounselingScene = (characterName: string, sessionId: string): string
   return parts.join('\n')
 }
 
-const brandAnchor = (sessionId: string): CounselingSceneAnchor => {
+const brandAnchor = (sessionId: string, characterName: string): CounselingSceneAnchor => {
   return {
-    sessionId: sessionId as CounselingSessionId
+    sessionId: sessionId as CounselingSessionId,
+    characterName
   } as CounselingSceneAnchor
 }
 
 const sceneTurn = (anchor: CounselingSceneAnchor): CounselingSceneTurn => {
-  const found = findCounselingSession(counselingCatalog, anchor.sessionId)
-  if (found === null) {
-    throw new Error('Counseling scene anchor is not in the catalog')
-  }
-
   return {
     role: 'assistant',
-    content: renderCounselingScene(found.character.name, found.session.id)
+    content: renderCounselingScene(anchor.characterName, anchor.sessionId)
   }
 }
 
 export function counselingSceneAnchor(character: CounselingCharacter, session: CounselingSession): CounselingSceneAnchor {
-  const found = findCounselingSession(counselingCatalog, session.id)
-  if (found === null || found.character.name !== character.name) {
+  if (!character.sessions.some((entry) => entry.id === session.id)) {
     throw new Error('Counseling session does not belong to this character')
   }
 
-  return brandAnchor(found.session.id)
+  return brandAnchor(session.id, character.name)
 }
 
-export function parseCounselingSceneAnchor(raw: unknown): CounselingSceneParse {
+export async function parseCounselingSceneAnchor(raw: unknown): Promise<CounselingSceneParse> {
   if (raw === undefined || raw === null) {
 
     return { status: 'absent' }
@@ -284,15 +280,22 @@ export function parseCounselingSceneAnchor(raw: unknown): CounselingSceneParse {
     return { status: 'rejected' }
   }
 
-  const found = findCounselingSession(counselingCatalog, raw)
-  if (found === null) {
+  try {
+    const index = await loadCounselingIndex()
+    const found = findCounselingIndexSession(index, raw)
+    if (found === null) {
+
+      return { status: 'rejected' }
+    }
+
+    return {
+      status: 'ready',
+      anchor: brandAnchor(found.session.id, found.character.name)
+    }
+  } catch (error) {
+    console.warn('Failed to validate counseling session id from save file', raw, error)
 
     return { status: 'rejected' }
-  }
-
-  return {
-    status: 'ready',
-    anchor: brandAnchor(found.session.id)
   }
 }
 

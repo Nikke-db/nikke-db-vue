@@ -346,10 +346,23 @@
               </div>
             </n-tab-pane>
             <n-tab-pane name="counseling" tab="Counseling">
-              <div v-if="counselingMenuEntries.length === 0" style="text-align: center; padding: 20px; color: #888">
+              <div v-if="counselingIndexLoading" style="display: flex; align-items: center; justify-content: center; gap: 8px; padding: 24px; color: #888">
+                <n-spin size="small" />
+                <span>Loading counseling sessions...</span>
+              </div>
+              <n-alert v-else-if="counselingIndexError && counselingMenuEntries.length === 0" type="error" style="margin: 8px 0">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px">
+                  <span>{{ counselingIndexError }}</span>
+                  <n-button size="small" @click="ensureCounselingIndexLoaded">Retry</n-button>
+                </div>
+              </n-alert>
+              <div v-else-if="counselingMenuEntries.length === 0" style="text-align: center; padding: 20px; color: #888">
                 No counseling sessions are loaded.
               </div>
               <div v-else class="presets-list">
+                <n-alert v-if="counselingIndexError" type="error" closable style="margin-bottom: 12px" @close="counselingIndexError = null">
+                  {{ counselingIndexError }}
+                </n-alert>
                 <section v-for="character in counselingMenuEntries" :key="character.id" class="counseling-character-group">
                   <button type="button" class="counseling-character" :aria-expanded="isCounselingCharacterOpen(character.id)" @click="toggleCounselingCharacter(character.id)">
                     <span>{{ character.name }}</span>
@@ -364,7 +377,13 @@
                         <div class="preset-message-preview">{{ counselingSession.blurb }}</div>
                       </div>
                       <div class="preset-actions">
-                        <n-button size="tiny" type="primary" @click="startCounselingSession(counselingSession.id)">Play</n-button>
+                        <n-button
+                          size="tiny"
+                          type="primary"
+                          :loading="loadingCounselingSessionId === counselingSession.id"
+                          :disabled="isLoading || loadingCounselingSessionId !== null"
+                          @click="startCounselingSession(character.id, counselingSession.id)"
+                        >Play</n-button>
                       </div>
                     </div>
                   </div>
@@ -1107,7 +1126,7 @@ import { buildCharacterCatalog, getCharacterSelectOptions, getSkinOptionsForBase
 import { type PresetEntry, MAX_PRESETS as ROSTER_MAX_PRESETS } from '@/utils/rosterPresetUtils'
 import { type FirstTurnPresetEntry, MAX_PRESETS as FIRST_TURN_MAX_PRESETS } from '@/utils/firstTurnPresetUtils'
 import { getAnimationOverrides, resolveAnimationOverride, validateAnimationOverrides } from '@/utils/animationOverrideUtils'
-import { choiceJumpTarget, counselingCatalog, counselingLineById, counselingLineToAction, counselingMenu, findCounselingSession, type CounselingSession } from '@/utils/counselingScript'
+import { choiceJumpTarget, counselingLineById, counselingLineToAction, loadCounselingCharacter, loadCounselingIndex, type CounselingMenuCharacter, type CounselingSession } from '@/utils/counselingScript'
 import { attachCounselingScene, counselingSceneAnchor, parseCounselingSceneAnchor, type CounselingSceneAnchor } from '@/utils/counselingScene'
 import { buildSessionExportData, downloadSessionFile, reconstructChatHistory, validateSessionSettings, adjustLastSummarizedIndex, validatePlayerCharacterState, applyValidatedSessionSettings } from '@/utils/sessionUtils'
 import StoryGuideModal from '@/components/common/StoryGenerator/StoryGuideModal.vue'
@@ -1279,8 +1298,28 @@ const OVERLAP_TURNS = 3
 
 // Story/Roleplay character roster
 const characterCatalog = buildCharacterCatalog()
-const counselingMenuEntries = computed(() => counselingMenu(counselingCatalog))
+const counselingMenuEntries = ref<CounselingMenuCharacter[]>([])
+const counselingIndexLoading = ref(false)
+const counselingIndexError = ref<string | null>(null)
+const loadingCounselingSessionId = ref<string | null>(null)
 const openCounselingCharacterIds = ref<string[]>([])
+
+const ensureCounselingIndexLoaded = async () => {
+  if (counselingMenuEntries.value.length > 0 || counselingIndexLoading.value) return
+
+  counselingIndexLoading.value = true
+  counselingIndexError.value = null
+
+  try {
+    const index = await loadCounselingIndex()
+    counselingMenuEntries.value = index.characters
+  } catch (error) {
+    console.error('Failed to load counseling index:', error)
+    counselingIndexError.value = 'Failed to load counseling sessions. Please check your connection and try again.'
+  } finally {
+    counselingIndexLoading.value = false
+  }
+}
 validateAnimationOverrides()
 const rosterRows = ref<StoryCharacterEntry[]>([])
 const showRosterList = ref(false)
@@ -1348,6 +1387,11 @@ const {
   exportAllFirstTurnPresets,
   handleFirstTurnPresetFileUpload
 } = usePresets(characterCatalog)
+watch([showPresetsModal, activePresetTab], ([isOpen, tab]) => {
+  if (isOpen && tab === 'counseling') {
+    void ensureCounselingIndexLoaded()
+  }
+})
 const rosterOptions = computed(() => getCharacterSelectOptions(characterCatalog))
 const isCommanderProfileKey = (name: string) => {
   const normalized = name.trim().toLowerCase()
@@ -2737,7 +2781,7 @@ const handleFileUpload = (event: Event) => {
         // Scroll to bottom
         scrollToBottom()
 
-        const parsedCounselingScene = parseCounselingSceneAnchor(data.counselingSessionId)
+        const parsedCounselingScene = await parseCounselingSceneAnchor(data.counselingSessionId)
         if (parsedCounselingScene.status === 'rejected') {
           console.warn('Rejected counseling session id from save file', data.counselingSessionId)
         }
@@ -4003,11 +4047,13 @@ const runCounselingSession = async (counselingSession: CounselingSession) => {
   }
 }
 
-const startCounselingSession = (sessionId: string) => {
-  const found = findCounselingSession(counselingCatalog, sessionId)
-  if (!found || isLoading.value) return
+const startCounselingSession = async (characterId: string, sessionId: string) => {
+  if (isLoading.value || loadingCounselingSessionId.value !== null) return
 
-  const selection = getSelectionForName(found.character.name, characterCatalog)
+  const menuCharacter = counselingMenuEntries.value.find((entry) => entry.id === characterId)
+  if (!menuCharacter) return
+
+  const selection = getSelectionForName(menuCharacter.name, characterCatalog)
   if (!selection) return
 
   if (chatHistory.value.length > 0) {
@@ -4015,10 +4061,33 @@ const startCounselingSession = (sessionId: string) => {
     if (!confirmed) return
   }
 
+  loadingCounselingSessionId.value = sessionId
+  counselingIndexError.value = null
+
+  let character
+  try {
+    character = await loadCounselingCharacter(characterId)
+  } catch (error) {
+    console.error('Failed to load counseling character:', error)
+    counselingIndexError.value = `Failed to load counseling session for ${menuCharacter.name}. Please try again.`
+    loadingCounselingSessionId.value = null
+
+    return
+  } finally {
+    loadingCounselingSessionId.value = null
+  }
+
+  const session = character.sessions.find((entry) => entry.id === sessionId)
+  if (!session) {
+    counselingIndexError.value = `Counseling session ${sessionId} was not found for ${menuCharacter.name}.`
+
+    return
+  }
+
   clearGameChoiceState()
   rotateOpenCodeGoSessionId()
   chatHistory.value = []
-  counselingScene.value = counselingSceneAnchor(found.character, found.session)
+  counselingScene.value = counselingSceneAnchor(character, session)
   characterProfiles.value = {}
   characterProgression.value = {}
   storySummary.value = ''
@@ -4039,7 +4108,7 @@ const startCounselingSession = (sessionId: string) => {
   debugModeEnabled.value = false
   if (chatMode.value !== 'nikke') chatMode.value = 'nikke'
   rosterRows.value = [{
-    key: `counseling-${found.session.id}`,
+    key: `counseling-${session.id}`,
     selection: selection.selection,
     skinId: selection.skinId,
     source: 'user'
@@ -4048,7 +4117,7 @@ const startCounselingSession = (sessionId: string) => {
   showPresetsModal.value = false
   nikkeOverlayVisible.value = true
 
-  void runCounselingSession(found.session)
+  void runCounselingSession(session)
 }
 
 const resetSession = () => {
