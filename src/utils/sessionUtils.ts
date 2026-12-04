@@ -1,10 +1,7 @@
-// Session save/restore utility functions
-// Extracted from ChatInterface.vue to keep serialization logic testable and reusable.
-
-import { tokenUsageOptions, providerOptions } from '@/utils/llmUtils'
+import { tokenUsageOptions } from '@/utils/llmUtils'
+import { normalizeOpenRouterSpeed, type OpenRouterSpeed } from '@/utils/providerConfigUtils'
+import { parseStoryProviderId, restoredModel, type ModelChoice, type StoryProviderId, type ZaiKeyPlan } from '@/utils/storyProviders'
 import { type StoryCharacterEntry } from '@/utils/storyCharacterUtils'
-
-// --- Types ---
 
 export interface ChatMessage {
   role: string
@@ -30,6 +27,8 @@ export interface SessionSettings {
   enableContextCaching: boolean
   allowWebSearchFallback: boolean
   reasoningEffort: string
+  openRouterSpeed: OpenRouterSpeed
+  zaiKeyPlan?: ZaiKeyPlan
   autoCompactSummaries: boolean
   autoCompactFrequency: number
 }
@@ -47,6 +46,7 @@ export interface SessionData {
   rosterRows: StoryCharacterEntry[]
   playerCharacter?: PlayerCharacterSessionState
   settings: SessionSettings
+  counselingSessionId?: string
 }
 
 export interface PlayerCharacterSessionState {
@@ -80,8 +80,11 @@ export interface BuildSessionExportParams {
   enableContextCaching: boolean
   allowWebSearchFallback: boolean
   reasoningEffort: string
+  openRouterSpeed: OpenRouterSpeed
+  zaiKeyPlan?: ZaiKeyPlan
   autoCompactSummaries: boolean
   autoCompactFrequency: number
+  counselingSessionId?: string
 }
 
 // --- Export (save) helpers ---
@@ -123,7 +126,7 @@ export function buildSessionExportData(params: BuildSessionExportParams): Sessio
       }
     })
 
-  return {
+  const sessionData: SessionData = {
     chatHistory: exportedChatHistory,
     characterProfiles: params.characterProfiles,
     characterProgression: params.characterProgression,
@@ -149,10 +152,21 @@ export function buildSessionExportData(params: BuildSessionExportParams): Sessio
       enableContextCaching: params.enableContextCaching,
       allowWebSearchFallback: params.allowWebSearchFallback,
       reasoningEffort: params.reasoningEffort,
+      openRouterSpeed: params.openRouterSpeed,
       autoCompactSummaries: params.autoCompactSummaries,
       autoCompactFrequency: params.autoCompactFrequency
     }
   }
+
+  if (params.zaiKeyPlan === 'payg' || params.zaiKeyPlan === 'coding') {
+    sessionData.settings.zaiKeyPlan = params.zaiKeyPlan
+  }
+
+  if (typeof params.counselingSessionId === 'string' && params.counselingSessionId !== '') {
+    sessionData.counselingSessionId = params.counselingSessionId
+  }
+
+  return sessionData
 }
 
 /**
@@ -219,54 +233,14 @@ export interface ValidatedSessionSettings {
   enableContextCaching?: boolean
   allowWebSearchFallback?: boolean
   reasoningEffort?: string
+  openRouterSpeed?: OpenRouterSpeed
+  zaiKeyPlan?: ZaiKeyPlan
   autoCompactSummaries?: boolean
   autoCompactFrequency?: number
-  apiProvider?: string
+  apiProvider?: StoryProviderId
   model?: string
   backgroundImagesEnabled?: boolean
-  /** If the saved model was invalid, this is the warning message to show. */
   modelWarning?: string
-  /** If the provider uses a fetched model list, we need to fetch models before validating. */
-  needsOpenRouterModelFetch?: boolean
-}
-
-export type SessionRestoreProviders = {
-  refreshOpenCodeGoModels: () => Promise<void>
-  refreshPollinationsModels: () => Promise<void>
-  fetchOpenRouterModels: () => Promise<Array<{ value: string }>>
-}
-
-export type SessionRestoreModelState = {
-  openRouterModels: Array<{ value: string }>
-  openCodeGoModels: Array<{ value: string }>
-  pollinationsModels: Array<{ value: string }>
-}
-
-export async function resolveProviderModelsForSessionRestore(
-  provider: string,
-  deps: SessionRestoreProviders,
-  state: SessionRestoreModelState
-): Promise<string[]> {
-  if (provider === 'opencode-go') {
-    await deps.refreshOpenCodeGoModels()
-    return state.openCodeGoModels.map((m) => m.value)
-  }
-
-  if (provider === 'openrouter') {
-    state.openRouterModels = await deps.fetchOpenRouterModels()
-    return state.openRouterModels.map((m) => m.value)
-  }
-
-  if (provider === 'pollinations') {
-    await deps.refreshPollinationsModels()
-    return state.pollinationsModels.map((m) => m.value)
-  }
-
-  if (provider === 'gemini') {
-    return ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-3.1-pro-preview']
-  }
-
-  return []
 }
 
 export type ApplyValidatedSessionSettingsParams = {
@@ -282,9 +256,11 @@ export type ApplyValidatedSessionSettingsParams = {
   enableContextCaching: { value: boolean }
   allowWebSearchFallback: { value: boolean }
   reasoningEffort: { value: string }
+  openRouterSpeed: { value: OpenRouterSpeed }
+  zaiKeyPlan?: { value: ZaiKeyPlan }
   autoCompactSummaries: { value: boolean }
   autoCompactFrequency: { value: number }
-  apiProvider: { value: string }
+  apiProvider: { value: StoryProviderId }
   model: { value: string }
 }
 
@@ -302,6 +278,8 @@ export function applyValidatedSessionSettings(params: ApplyValidatedSessionSetti
   if (validated.enableContextCaching !== undefined) params.enableContextCaching.value = validated.enableContextCaching
   if (validated.allowWebSearchFallback !== undefined) params.allowWebSearchFallback.value = validated.allowWebSearchFallback
   if (validated.reasoningEffort !== undefined) params.reasoningEffort.value = validated.reasoningEffort
+  if (validated.openRouterSpeed !== undefined) params.openRouterSpeed.value = validated.openRouterSpeed
+  if (validated.zaiKeyPlan !== undefined && params.zaiKeyPlan) params.zaiKeyPlan.value = validated.zaiKeyPlan
   if (validated.autoCompactSummaries !== undefined) params.autoCompactSummaries.value = validated.autoCompactSummaries
   if (validated.autoCompactFrequency !== undefined) params.autoCompactFrequency.value = validated.autoCompactFrequency
   if (validated.apiProvider !== undefined) params.apiProvider.value = validated.apiProvider
@@ -329,15 +307,28 @@ export function validatePlayerCharacterState(value: any): PlayerCharacterSession
   }
 }
 
-/**
- * Validates and extracts session settings from raw parsed JSON data.
- * Returns a plain object of validated values (only those that passed validation).
- * Does NOT apply values to refs — that is left to the caller.
- *
- * @param settings  The `data.settings` object from the parsed session file.
- * @param validModels  List of valid model IDs for the saved provider (already fetched).
- */
-export function validateSessionSettings(settings: any, validModels: string[]): ValidatedSessionSettings {
+export type SessionFileSettings = {
+  playbackMode?: string
+  yapEnabled?: boolean
+  ttsEnabled?: boolean
+  ttsEndpoint?: string
+  ttsProvider?: string
+  gptSovitsEndpoint?: string
+  gptSovitsBasePath?: string
+  tokenUsage?: string
+  enableContextCaching?: boolean
+  allowWebSearchFallback?: boolean
+  reasoningEffort?: string
+  openRouterSpeed?: unknown
+  zaiKeyPlan?: unknown
+  autoCompactSummaries?: boolean
+  autoCompactFrequency?: number
+  backgroundImagesEnabled?: boolean
+  apiProvider?: string
+  model?: string
+}
+
+export function validateSessionSettings(settings: SessionFileSettings | null | undefined, catalog: readonly ModelChoice[]): ValidatedSessionSettings {
   const result: ValidatedSessionSettings = {}
 
   if (!settings) return result
@@ -376,6 +367,10 @@ export function validateSessionSettings(settings: any, validModels: string[]): V
   if (settings.reasoningEffort) {
     result.reasoningEffort = settings.reasoningEffort
   }
+  result.openRouterSpeed = normalizeOpenRouterSpeed(settings.openRouterSpeed)
+  if (settings.zaiKeyPlan === 'payg' || settings.zaiKeyPlan === 'coding') {
+    result.zaiKeyPlan = settings.zaiKeyPlan
+  }
   if (typeof settings.autoCompactSummaries === 'boolean') {
     result.autoCompactSummaries = settings.autoCompactSummaries
   }
@@ -386,24 +381,16 @@ export function validateSessionSettings(settings: any, validModels: string[]): V
     result.backgroundImagesEnabled = settings.backgroundImagesEnabled
   }
 
-  // Provider + model
-  const savedProvider = settings.apiProvider
-  const savedModel = settings.model
-
-  if (savedProvider && providerOptions.some((p) => p.value === savedProvider)) {
-    result.apiProvider = savedProvider
-    result.needsOpenRouterModelFetch = savedProvider === 'openrouter' || savedProvider === 'opencode-go'
-
-    if (savedModel && validModels.includes(savedModel)) {
-      result.model = savedModel
-    } else {
-      // Fallback to default
-      if (savedProvider === 'gemini') result.model = 'gemini-3.5-flash'
-      else if ((savedProvider === 'openrouter' || savedProvider === 'opencode-go') && validModels.length > 0) result.model = validModels[0]
-
-      if (savedModel) {
-        result.modelWarning = `Warning: Saved model '${savedModel}' is invalid or unavailable. Using default.`
-      }
+  const id = parseStoryProviderId(String(settings?.apiProvider ?? ''))
+  if (id) {
+    result.apiProvider = id
+    const savedModel = typeof settings.model === 'string' ? settings.model : undefined
+    const decision = restoredModel(id, savedModel, catalog)
+    if (decision.model) {
+      result.model = decision.model
+    }
+    if (decision.warning) {
+      result.modelWarning = `Warning: ${decision.warning}`
     }
   }
 

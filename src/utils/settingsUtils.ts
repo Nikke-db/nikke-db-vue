@@ -1,15 +1,14 @@
-// Settings utility functions
-// Extracted from ChatInterface.vue — reads localStorage and returns validated plain values.
-
-import { tokenUsageOptions, providerOptions } from '@/utils/llmUtils'
-
-// --- Shared localStorage keys ---
+import { tokenUsageOptions } from '@/utils/llmUtils'
+import { parseStoryProviderId, type StoryProviderId } from '@/utils/storyProviders'
 
 /** localStorage key for the mobile-optimizations toggle. */
 export const MOBILE_OPTIMIZATIONS_STORAGE_KEY = 'nikke_story_gen_mobile_optimizations'
 
 /** localStorage key for persisting the previous state before mobile optimizations was enabled. */
 export const MOBILE_OPTIMIZATIONS_PREV_KEY = 'nikke_story_gen_mobile_optimizations_prev'
+
+/** localStorage key for the story-gen Debug Mode toggle (dev builds only). */
+export const DEBUG_MODE_STORAGE_KEY = 'nikke_debug_mode'
 
 // --- Types ---
 
@@ -30,12 +29,13 @@ export interface StoredSettings {
   autoCompactSummaries?: boolean
   autoCompactFrequency?: number
   enableAnimationReplay?: boolean
-  apiProvider?: string
+  apiProvider?: StoryProviderId
   model?: string
   playerCharacterUseCustom?: boolean
   playerCharacterName?: string
   backgroundImagesEnabled?: boolean
   mobileOptimizations?: boolean
+  debugMode?: boolean
 }
 
 /**
@@ -135,10 +135,10 @@ export function loadSettingsFromStorage(): StoredSettings {
     result.playerCharacterName = savedPlayerCharacterName
   }
 
-  // Provider + model (raw values — caller must validate model against fetched lists)
   const savedProvider = localStorage.getItem('nikke_api_provider')
-  if (savedProvider && providerOptions.some((p) => p.value === savedProvider)) {
-    result.apiProvider = savedProvider
+  const providerId = savedProvider ? parseStoryProviderId(savedProvider) : undefined
+  if (providerId) {
+    result.apiProvider = providerId
   }
 
   const savedModel = localStorage.getItem('nikke_model')
@@ -156,24 +156,12 @@ export function loadSettingsFromStorage(): StoredSettings {
     result.mobileOptimizations = savedMobileOptimizations === 'true'
   }
 
-  return result
-}
-
-/**
- * Validates a saved model ID against a list of valid models for the provider.
- * Returns the valid model or a provider-specific default.
- */
-export function validateSavedModel(savedProvider: string, savedModel: string | undefined, validModels: string[], firstDynamicModel?: string): { model: string | undefined; warning?: string } {
-  if (savedModel && validModels.includes(savedModel)) {
-    return { model: savedModel }
+  if (import.meta.env.DEV) {
+    const savedDebugMode = localStorage.getItem(DEBUG_MODE_STORAGE_KEY)
+    if (savedDebugMode !== null) {
+      result.debugMode = savedDebugMode === 'true'
+    }
   }
 
-  // Fallback to default
-  let fallback: string | undefined
-  if (savedProvider === 'gemini') fallback = 'gemini-3.5-flash'
-  else if ((savedProvider === 'openrouter' || savedProvider === 'opencode-go') && firstDynamicModel) fallback = firstDynamicModel
-
-  const warning = savedModel ? `Saved model '${savedModel}' is invalid or unavailable. Using default.` : undefined
-
-  return { model: fallback, warning }
+  return result
 }

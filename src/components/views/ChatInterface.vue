@@ -72,9 +72,9 @@
       <div class="chat-input-area" style="gap: 6px">
         <n-input v-model:value="userInput" type="textarea" :placeholder="isApiKeyMissing ? 'Please enter API Key in settings' : 'Type your message...'" :disabled="isApiKeyMissing" :autosize="{ minRows: 1, maxRows: 3 }" @keydown.enter.prevent="handleEnter" />
         <template v-if="!isCompactMobile">
-          <n-button type="primary" @click="sendMessage" :disabled="isLoading || !userInput.trim() || isApiKeyMissing">Send</n-button>
+          <n-button type="primary" @click="sendMessage" :disabled="(isLoading && !counselingActive) || !userInput.trim() || isApiKeyMissing">Send</n-button>
           <n-button type="error" @click="stopGeneration" v-if="isLoading">Stop</n-button>
-          <n-button type="success" @click="nextAction" v-if="(waitingForNext || !isLoading) && chatHistory.length > 0" :disabled="isApiKeyMissing">
+          <n-button type="success" @click="nextAction" v-if="(waitingForNext || !isLoading) && chatHistory.length > 0" :disabled="isApiKeyMissing && !(counselingActive && waitingForNext)">
             {{ waitingForNext ? 'Next' : 'Continue' }}
           </n-button>
           <n-button type="warning" @click="retryLastMessage" v-if="showRetry && !isLoading" :disabled="isApiKeyMissing">Retry</n-button>
@@ -102,13 +102,13 @@
             </transition>
           </div>
           <div class="mobile-btn-row">
-            <n-button type="primary" size="tiny" circle @click="sendMessage" :disabled="isLoading || !userInput.trim() || isApiKeyMissing" title="Send" aria-label="Send message">
+            <n-button type="primary" size="tiny" circle @click="sendMessage" :disabled="(isLoading && !counselingActive) || !userInput.trim() || isApiKeyMissing" title="Send" aria-label="Send message">
               <template #icon><n-icon><Send /></n-icon></template>
             </n-button>
             <n-button type="error" size="tiny" circle @click="stopGeneration" v-if="isLoading" title="Stop" aria-label="Stop generation">
               <template #icon><n-icon><Stop /></n-icon></template>
             </n-button>
-            <n-button type="success" size="tiny" circle @click="nextAction" v-if="(waitingForNext || !isLoading) && chatHistory.length > 0" :disabled="isApiKeyMissing" title="Continue" aria-label="Continue">
+            <n-button type="success" size="tiny" circle @click="nextAction" v-if="(waitingForNext || !isLoading) && chatHistory.length > 0" :disabled="isApiKeyMissing && !(counselingActive && waitingForNext)" title="Continue" aria-label="Continue">
               <template #icon><n-icon><Play /></n-icon></template>
             </n-button>
             <n-button type="warning" size="tiny" circle @click="retryLastMessage" v-if="showRetry && !isLoading" :disabled="isApiKeyMissing" title="Retry" aria-label="Retry">
@@ -264,7 +264,7 @@
       </div>
 
       <!-- Modals always rendered so overflow-menu buttons can trigger them -->
-      <n-modal v-model:show="showPresetsModal" preset="card" title="Presets" style="max-width: 500px">
+      <n-modal v-model:show="showPresetsModal" preset="card" title="Presets" style="max-width: 640px">
           <n-tabs v-model:value="activePresetTab" type="segment" animated>
             <n-tab-pane name="roster" tab="Roster">
               <div v-if="presets.length === 0" style="text-align: center; padding: 20px; color: #888">
@@ -345,6 +345,51 @@
                 </div>
               </div>
             </n-tab-pane>
+            <n-tab-pane name="counseling" tab="Counseling">
+              <div v-if="counselingIndexLoading" style="display: flex; align-items: center; justify-content: center; gap: 8px; padding: 24px; color: #888">
+                <n-spin size="small" />
+                <span>Loading counseling sessions...</span>
+              </div>
+              <n-alert v-else-if="counselingIndexError && counselingMenuEntries.length === 0" type="error" style="margin: 8px 0">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px">
+                  <span>{{ counselingIndexError }}</span>
+                  <n-button size="small" @click="ensureCounselingIndexLoaded">Retry</n-button>
+                </div>
+              </n-alert>
+              <div v-else-if="counselingMenuEntries.length === 0" style="text-align: center; padding: 20px; color: #888">
+                No counseling sessions are loaded.
+              </div>
+              <div v-else class="presets-list">
+                <n-alert v-if="counselingIndexError" type="error" closable style="margin-bottom: 12px" @close="counselingIndexError = null">
+                  {{ counselingIndexError }}
+                </n-alert>
+                <section v-for="character in counselingMenuEntries" :key="character.id" class="counseling-character-group">
+                  <button type="button" class="counseling-character" :aria-expanded="isCounselingCharacterOpen(character.id)" @click="toggleCounselingCharacter(character.id)">
+                    <span>{{ character.name }}</span>
+                    <n-icon size="16" :class="['counseling-character-chevron', { open: isCounselingCharacterOpen(character.id) }]"><ChevronRight /></n-icon>
+                  </button>
+                  <div v-if="isCounselingCharacterOpen(character.id)" class="counseling-sessions">
+                    <div v-for="counselingSession in character.sessions" :key="counselingSession.id" class="preset-item">
+                      <div class="preset-info">
+                        <div class="preset-name-row">
+                          <span class="preset-name">{{ counselingSession.label }}</span>
+                        </div>
+                        <div class="preset-message-preview">{{ counselingSession.blurb }}</div>
+                      </div>
+                      <div class="preset-actions">
+                        <n-button
+                          size="tiny"
+                          type="primary"
+                          :loading="loadingCounselingSessionId === counselingSession.id"
+                          :disabled="isLoading || loadingCounselingSessionId !== null"
+                          @click="startCounselingSession(character.id, counselingSession.id)"
+                        >Play</n-button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </n-tab-pane>
           </n-tabs>
           <template v-if="(activePresetTab === 'roster' && presets.length >= ROSTER_MAX_PRESETS) || (activePresetTab === 'firstTurn' && firstTurnPresets.length >= FIRST_TURN_MAX_PRESETS)" #header-extra>
             <n-tag type="warning" size="small">Full ({{ activePresetTab === 'roster' ? presets.length : firstTurnPresets.length }}/{{ activePresetTab === 'roster' ? ROSTER_MAX_PRESETS : FIRST_TURN_MAX_PRESETS }})</n-tag>
@@ -362,7 +407,7 @@
                 {{ presetImportSuccess }}
               </n-alert>
             </template>
-            <template v-else>
+            <template v-else-if="activePresetTab === 'firstTurn'">
               <div class="presets-footer">
                 <n-button size="small" @click="exportAllFirstTurnPresets" :disabled="firstTurnPresets.length === 0">Export All</n-button>
                 <n-button size="small" @click="triggerFirstTurnPresetImport">Import</n-button>
@@ -460,8 +505,8 @@
       :nikkeDisplayedText="nikkeDisplayedText"
       :nikkeSpeakerColor="nikkeSpeakerColor"
       :gameChoices="gameChoices"
-      @stop="stopGeneration"
-      @game-choice="handleGameChoice"
+      @stop="closeNikkeOverlay"
+      @game-choice="queueGameChoice"
     />
 
     <n-drawer v-model:show="showSettings" width="300" placement="right">
@@ -500,11 +545,20 @@
           <h4 class="settings-section-header accent-blue">AI Provider & Model</h4>
           <n-divider />
           <n-form-item label="API Provider">
-            <n-select v-model:value="apiProvider" :options="providerOptions" />
+            <n-select v-model:value="apiProvider" :options="storyProviderOptions" />
           </n-form-item>
+
+          <n-form-item v-if="apiProvider === 'zai'" label="Z.AI key type">
+            <n-select v-model:value="zaiKeyPlan" :options="zaiKeyPlanOptions" />
+          </n-form-item>
+          <n-alert v-if="apiProvider === 'zai'" type="info" style="margin-bottom: 12px" title=""> Pay as you go and Coding plan keys call different endpoints. Choose the plan that issued the key. A mismatch is billed to the wrong product or the call fails. </n-alert>
 
           <n-form-item label="Local Endpoint URL" v-if="apiProvider === 'local'">
             <n-input v-model:value="localUrl" placeholder="http://localhost:5001/v1" />
+          </n-form-item>
+
+          <n-form-item label="API Key (Optional)" v-if="apiProvider === 'local'">
+            <n-input v-model:value="localApiKey" type="password" show-password-on="click" placeholder="Enter API Key (optional)" />
           </n-form-item>
 
           <n-form-item label="API Key" v-if="apiProvider !== 'local'">
@@ -516,6 +570,61 @@
 
           <n-form-item label="Model" v-if="apiProvider !== 'local'">
             <n-select v-model:value="model" :options="modelOptions" />
+          </n-form-item>
+
+          <n-form-item v-if="apiProvider === 'local'">
+            <template #label>
+              Model
+              <n-popover trigger="hover" placement="bottom" style="max-width: 320px">
+                <template #trigger>
+                  <n-icon size="16" style="vertical-align: text-bottom; margin-left: 4px; cursor: help; color: #888">
+                    <Help />
+                  </n-icon>
+                </template>
+                <div>
+                  Queries your endpoint's OpenAI-compatible <code>/models</code> route. You can also type a custom model identifier or leave this blank if your local server already has a model loaded.
+                </div>
+              </n-popover>
+            </template>
+            <div style="width: 100%; display: flex; flex-direction: column; gap: 6px">
+              <div style="display: flex; gap: 8px; width: 100%">
+                <n-select
+                  v-if="localModelOptions.length > 0"
+                  :value="localModel || null"
+                  :options="localModelOptions"
+                  :loading="localModelsLoading"
+                  filterable
+                  tag
+                  clearable
+                  placeholder="Select or enter a model ID"
+                  style="flex: 1"
+                  @update:value="onUpdateLocalModel"
+                />
+                <n-input
+                  v-else
+                  v-model:value="localModel"
+                  clearable
+                  placeholder="Enter custom model ID (optional)"
+                  style="flex: 1"
+                />
+                <n-button
+                  secondary
+                  :loading="localModelsLoading"
+                  title="Refresh models from endpoint"
+                  aria-label="Refresh models from endpoint"
+                  @click="refreshModels('local', localModel || undefined)"
+                >
+                  <template #icon>
+                    <n-icon>
+                      <Renew />
+                    </n-icon>
+                  </template>
+                </n-button>
+              </div>
+              <span v-if="localModelsFetchFailed && localModelOptions.length === 0" style="font-size: 12px; color: #999">
+                Could not fetch models from endpoint. Enter a custom model identifier above or leave blank.
+              </span>
+            </div>
           </n-form-item>
 
           <n-form-item v-if="showAdvancedSettings && reasoningEffortOptions.length > 0">
@@ -536,10 +645,46 @@
             </template>
             <n-select v-model:value="reasoningEffort" :options="reasoningEffortOptions" />
           </n-form-item>
+          <n-form-item v-if="showAdvancedSettings && apiProvider === 'openrouter'">
+            <template #label>
+              Model Speed
+              <n-popover trigger="hover" placement="bottom" style="max-width: 360px">
+                <template #trigger>
+                  <n-icon size="16" style="vertical-align: text-bottom; margin-left: 4px; cursor: help; color: #888">
+                    <Help />
+                  </n-icon>
+                </template>
+                <div>
+                  Model Speed picks an OpenRouter service tier. Default uses the model's normal price and speed and sends no tier.<br /><br />
+                  Slow requests flex, which costs less and can be slower or less available. Fast requests priority, which costs more.<br /><br />
+                  If the model has no such tier, the choice is ignored and the request runs like Default.
+                </div>
+              </n-popover>
+            </template>
+            <n-select v-model:value="openRouterSpeed" :options="modelSpeedOptions" />
+          </n-form-item>
           <n-divider />
 
           <h4 class="settings-section-header accent-green">AI Settings</h4>
           <n-divider />
+          <n-form-item v-if="isDev">
+            <template #label>
+              Debug Mode
+              <n-popover trigger="hover" placement="bottom" style="max-width: 300px">
+                <template #trigger>
+                  <n-icon size="16" style="vertical-align: text-bottom; margin-left: 4px; cursor: help; color: #888">
+                    <Help />
+                  </n-icon>
+                </template>
+                <div>
+                  Developer-only. When enabled:<br /><br />
+                  If Reasoning Effort is not None, the model's thinking is logged to the console separately from the Raw AI Response.<br /><br />
+                  The JSON contract includes <code>anim_reason</code> immediately after <code>animation</code>, so the model explains why it chose that animation.
+                </div>
+              </n-popover>
+            </template>
+            <n-switch v-model:value="debugModeEnabled" />
+          </n-form-item>
           <n-form-item v-if="showAdvancedSettings">
             <template #label>
               Low-Context Mode <span style="font-size: smaller">(Not Recommended)</span>
@@ -955,25 +1100,25 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted, type Ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { useMarket } from '@/stores/market'
-import { Settings, Help, Save, Upload, TrashCan, Reset, Renew, Draggable, Maximize, TextScale, Bookmark, Document, OverflowMenuHorizontal, Send, Stop, Play, Close } from '@vicons/carbon'
+import { Settings, Help, Save, Upload, TrashCan, Reset, Renew, Draggable, Maximize, TextScale, Bookmark, Document, OverflowMenuHorizontal, Send, Stop, Play, Close, ChevronRight } from '@vicons/carbon'
 import { NIcon, NButton, NInput, NDrawer, NDrawerContent, NForm, NFormItem, NSelect, NSwitch, NPopover, NAlert, NSpin, NCheckbox, NTag, NModal, NPopconfirm } from 'naive-ui'
-import l2d from '@/utils/json/l2d.json'
 import localCharacterProfiles from '@/utils/json/characterProfiles.json'
 import variantCharacterProfiles from '@/utils/json/characterProfilesVariants.json'
 import backgroundImagesList from '@/utils/json/backgroundImages.json'
 import loadingMessages from '@/utils/json/loadingMessages.json'
 import prompts from '@/utils/json/prompts.json'
 import { marked } from 'marked'
-import { sanitizeActions, parseFallback, parseAIResponse, isWholeWordPresent, formatChoiceAsUserTurn, filterEchoedUserChoiceDialogueInGameMode, stripChoicesWhenNotGameMode, ensureGameModeChoicesFallback, calculateYapDuration, replayMessage as replayMessageUtil, getHonorific, createTypewriterController, getEffectiveCharacterProfiles, logDebug, generateSystemPrompt as generateSystemPromptUtil } from '@/utils/chatUtils'
+import { sanitizeActions, parseFallback, parseAIResponse, isWholeWordPresent, formatChoiceAsUserTurn, filterEchoedUserChoiceDialogueInGameMode, stripChoicesWhenNotGameMode, ensureGameModeChoicesFallback, calculateYapDuration, replayMessage as replayMessageUtil, getHonorific, createTypewriterController, getEffectiveCharacterProfiles, logDebug, generateSystemPrompt as generateSystemPromptUtil, injectAnimReasonIntoJsonTemplate, findCharacterByName, findCharacterIdByName, findCharacterByIdOrName } from '@/utils/chatUtils'
 import { executeAiTurn } from '@/utils/chatRetryUtils'
-import { dispatchToProvider, buildFirstTurnHonorificsReminder, injectFirstTurnReminder, type ProviderCallFunctions } from '@/utils/chatAiCaller'
+import { attachStorySummary, attachTurnContext, buildFirstTurnHonorificsReminder, injectFirstTurnReminder } from '@/utils/chatAiCaller'
 import { useStoryReminders } from '@/composables/useStoryReminders'
 import { usePresets } from '@/composables/usePresets'
 import { normalizeAiActionCharacterData } from '@/utils/aiActionNormalization'
 import { formatBackgroundFolderLoadFeedback, resolveAiBackgroundSelection } from '@/utils/storyBackgroundUtils'
 import { ttsEnabled, ttsEndpoint, ttsProvider, gptSovitsEndpoint, gptSovitsBasePath, chatterboxEndpoint, ttsProviderOptions, playTTS } from '@/utils/ttsUtils'
-import { allowWebSearchFallback, usesWikiFetch, usesPollinationsAutoFallback, webSearchFallbackHelpText, searchForCharacters, searchForCharactersWithNativeSearch, searchForCharactersViaWikiFetch, checkForSearchRequest as checkForSearchRequestUtil } from '@/utils/aiWebSearchUtils'
-import { callOpenRouter as callOpenRouterImpl, callGemini as callGeminiImpl, callPollinations as callPollinationsImpl, callOpenCodeGo as callOpenCodeGoImpl, enrichActionsWithAnimations, callLocal as callLocalImpl, summarizeChunk as summarizeChunkImpl, compactSummary as compactSummaryImpl, getFilteredAnimations, providerOptions, tokenUsageOptions, fetchOpenRouterModels, fetchPollinationsModels, fetchOpenCodeGoModels, formatAnimationsForContext, getReasoningEffortOptions, handleTumblingWindowSummarization } from '@/utils/llmUtils'
+import { allowWebSearchFallback, usesPollinationsAutoFallback, webSearchFallbackHelpText, searchForCharacters, checkForSearchRequest as checkForSearchRequestUtil } from '@/utils/aiWebSearchUtils'
+import { enrichActionsWithAnimations, summarizeChunk as summarizeChunkImpl, compactSummary as compactSummaryImpl, getFilteredAnimations, tokenUsageOptions, formatAnimationsForContext, openRouterSpeedOptions, normalizeOpenRouterSpeed, resolveOpenRouterTierSupport, handleTumblingWindowSummarization, rotateOpenCodeGoSessionId, type OpenRouterSpeed, type OpenRouterTierSupport } from '@/utils/llmUtils'
+import { storyProviderOptions, parseStoryProviderId, listStoryModels, runStoryProvider, modelAfterRefresh, restoredModel, getReasoningEffortOptions, refetchesModelsWhenKeyChanges, providerUsesWiki, zaiKeyPlanOptions, parseZaiKeyPlan, type StoryProviderId, type StoryTask, type StoryRun, type ModelChoice, type ZaiKeyPlan } from '@/utils/storyProviders'
 import { captureSpineCanvasPlacement, restoreSpineCanvasPlacement } from '@/utils/spineUtils'
 import { isInteractiveOverlayTarget, isSpineCanvasAtPoint, getEventPoint } from '@/utils/overlayUtils'
 import { initChatLayout, createDragHandlers, createResizeHandlers, createViewportHandlers } from '@/utils/windowUtils'
@@ -981,10 +1126,13 @@ import { buildCharacterCatalog, getCharacterSelectOptions, getSkinOptionsForBase
 import { type PresetEntry, MAX_PRESETS as ROSTER_MAX_PRESETS } from '@/utils/rosterPresetUtils'
 import { type FirstTurnPresetEntry, MAX_PRESETS as FIRST_TURN_MAX_PRESETS } from '@/utils/firstTurnPresetUtils'
 import { getAnimationOverrides, resolveAnimationOverride, validateAnimationOverrides } from '@/utils/animationOverrideUtils'
-import { buildSessionExportData, downloadSessionFile, reconstructChatHistory, validateSessionSettings, adjustLastSummarizedIndex, validatePlayerCharacterState, resolveProviderModelsForSessionRestore, applyValidatedSessionSettings } from '@/utils/sessionUtils'
+import { choiceJumpTarget, counselingLineById, counselingLineToAction, loadCounselingCharacter, loadCounselingIndex, type CounselingMenuCharacter, type CounselingSession } from '@/utils/counselingScript'
+import { attachCounselingScene, counselingSceneAnchor, parseCounselingSceneAnchor, type CounselingSceneAnchor } from '@/utils/counselingScene'
+import { buildSessionExportData, downloadSessionFile, reconstructChatHistory, validateSessionSettings, adjustLastSummarizedIndex, validatePlayerCharacterState, applyValidatedSessionSettings } from '@/utils/sessionUtils'
 import StoryGuideModal from '@/components/common/StoryGenerator/StoryGuideModal.vue'
 import NikkeChatOverlay from '@/components/common/StoryGenerator/NikkeChatOverlay.vue'
-import { loadSettingsFromStorage, validateSavedModel, MOBILE_OPTIMIZATIONS_STORAGE_KEY, MOBILE_OPTIMIZATIONS_PREV_KEY } from '@/utils/settingsUtils'
+import { loadSettingsFromStorage, MOBILE_OPTIMIZATIONS_STORAGE_KEY, MOBILE_OPTIMIZATIONS_PREV_KEY, DEBUG_MODE_STORAGE_KEY } from '@/utils/settingsUtils'
+import { consumeModelReasoning, fingerprintText, resetModelReasoning } from '@/utils/aiReasoningUtils'
 
 const market = useMarket()
 
@@ -1005,18 +1153,33 @@ const abortCurrentPlaybackForChoice = ref(false)
 const showSettings = ref(false)
 const showGuide = ref(false)
 const guidePage = ref(1)
-const apiProvider = ref('openrouter')
+const apiProvider = ref<StoryProviderId>('openrouter')
 const apiKey = ref(localStorage.getItem('nikke_api_key') || '')
 const localUrl = ref(localStorage.getItem('nikke_local_url') || 'http://localhost:5001/v1')
+const localApiKey = ref(localStorage.getItem('nikke_local_api_key') || '')
+const localModel = ref(localStorage.getItem('nikke_local_model') || '')
+const localModelsLoading = ref(false)
+const localModelsFetchFailed = ref(false)
 const model = ref('')
 const mode = ref('game')
 const tokenUsage = ref('medium')
 const reasoningEffort = ref(localStorage.getItem('nikke_reasoning_effort') || 'default')
+const openRouterSpeed = ref<OpenRouterSpeed>(normalizeOpenRouterSpeed(localStorage.getItem('nikke_openrouter_speed')))
+const zaiKeyPlan = ref<ZaiKeyPlan>(parseZaiKeyPlan(localStorage.getItem('nikke_zai_key_plan')))
+const openRouterTierSupport = ref<OpenRouterTierSupport | null>(null)
 const useCustomPlayerCharacter = ref(false)
 const selectedPlayerCharacterName = ref('')
 
 watch(reasoningEffort, (val) => {
   localStorage.setItem('nikke_reasoning_effort', val)
+})
+
+watch(openRouterSpeed, (val) => {
+  localStorage.setItem('nikke_openrouter_speed', val)
+})
+
+watch(zaiKeyPlan, (val) => {
+  localStorage.setItem('nikke_zai_key_plan', val)
 })
 
 watch(useCustomPlayerCharacter, (enabled) => {
@@ -1030,12 +1193,70 @@ watch(selectedPlayerCharacterName, (name) => {
 })
 
 const reasoningEffortOptions = computed(() => getReasoningEffortOptions(apiProvider.value))
+const modelSpeedOptions = computed(() => {
+  const support = openRouterTierSupport.value
+  if (!support || support.status !== 'known') {
+
+    return openRouterSpeedOptions
+  }
+
+  return openRouterSpeedOptions.map((option) => {
+    if (option.value === 'slow' && !support.flex) {
+
+      return { ...option, disabled: true }
+    }
+    if (option.value === 'fast' && !support.priority) {
+
+      return { ...option, disabled: true }
+    }
+
+    return option
+  })
+})
+
+watch([apiProvider, model], async ([provider, modelId]) => {
+  if (provider !== 'openrouter' || !modelId) {
+    openRouterTierSupport.value = null
+
+    return
+  }
+
+  const requestedModelId = modelId
+  openRouterTierSupport.value = null
+  const support = await resolveOpenRouterTierSupport(requestedModelId)
+  if (apiProvider.value !== 'openrouter' || model.value !== requestedModelId) {
+
+    return
+  }
+
+  openRouterTierSupport.value = support
+}, { immediate: true })
+
+watch([openRouterSpeed, openRouterTierSupport], () => {
+  const support = openRouterTierSupport.value
+  if (!support || support.status !== 'known') {
+
+    return
+  }
+  if (openRouterSpeed.value === 'slow' && !support.flex) {
+    openRouterSpeed.value = 'default'
+  }
+  if (openRouterSpeed.value === 'fast' && !support.priority) {
+    openRouterSpeed.value = 'default'
+  }
+})
 const enableContextCaching = ref(true)
+const debugModeEnabled = ref(import.meta.env.DEV && localStorage.getItem(DEBUG_MODE_STORAGE_KEY) === 'true')
 const playbackMode = ref('manual')
 const godModeEnabled = ref(localStorage.getItem('nikke_god_mode_enabled') === 'true')
 const realisticModeEnabled = ref(localStorage.getItem('nikke_realistic_mode_enabled') === 'true')
 const userInput = ref('')
 const isLoading = ref(false)
+const counselingActive = ref(false)
+const counselingScene = ref<CounselingSceneAnchor | null>(null)
+const counselingPhase = ref<'playing' | 'ended' | null>(null)
+let counselingToken = 0
+let ignoreContinueUntil = 0
 const isGenerating = ref(false)
 const loadingStatus = ref('')
 const isStopped = ref(false)
@@ -1077,11 +1298,45 @@ const OVERLAP_TURNS = 3
 
 // Story/Roleplay character roster
 const characterCatalog = buildCharacterCatalog()
+const counselingMenuEntries = ref<CounselingMenuCharacter[]>([])
+const counselingIndexLoading = ref(false)
+const counselingIndexError = ref<string | null>(null)
+const loadingCounselingSessionId = ref<string | null>(null)
+const openCounselingCharacterIds = ref<string[]>([])
+
+const ensureCounselingIndexLoaded = async () => {
+  if (counselingMenuEntries.value.length > 0 || counselingIndexLoading.value) return
+
+  counselingIndexLoading.value = true
+  counselingIndexError.value = null
+
+  try {
+    const index = await loadCounselingIndex()
+    counselingMenuEntries.value = index.characters
+  } catch (error) {
+    console.error('Failed to load counseling index:', error)
+    counselingIndexError.value = 'Failed to load counseling sessions. Please check your connection and try again.'
+  } finally {
+    counselingIndexLoading.value = false
+  }
+}
 validateAnimationOverrides()
 const rosterRows = ref<StoryCharacterEntry[]>([])
 const showRosterList = ref(false)
 const showMobileOverflowMenu = ref(false)
 const showSummaryModal = ref(false)
+
+const isCounselingCharacterOpen = (characterId: string) => openCounselingCharacterIds.value.includes(characterId)
+
+const toggleCounselingCharacter = (characterId: string) => {
+  if (isCounselingCharacterOpen(characterId)) {
+    openCounselingCharacterIds.value = openCounselingCharacterIds.value.filter((id) => id !== characterId)
+
+    return
+  }
+
+  openCounselingCharacterIds.value = openCounselingCharacterIds.value.concat(characterId)
+}
 
 const toggleMobileOverflowMenu = () => {
   showMobileOverflowMenu.value = !showMobileOverflowMenu.value
@@ -1132,6 +1387,11 @@ const {
   exportAllFirstTurnPresets,
   handleFirstTurnPresetFileUpload
 } = usePresets(characterCatalog)
+watch([showPresetsModal, activePresetTab], ([isOpen, tab]) => {
+  if (isOpen && tab === 'counseling') {
+    void ensureCounselingIndexLoaded()
+  }
+})
 const rosterOptions = computed(() => getCharacterSelectOptions(characterCatalog))
 const isCommanderProfileKey = (name: string) => {
   const normalized = name.trim().toLowerCase()
@@ -1212,7 +1472,10 @@ const availableRosterOptions = computed(() => {
 // Settings
 const showAdvancedSettings = ref(true)
 watch(showAdvancedSettings, (val) => {
-  if (!val) reasoningEffort.value = 'default'
+  if (!val) {
+    reasoningEffort.value = 'default'
+    openRouterSpeed.value = 'default'
+  }
 })
 
 const lowContextMode = ref(false)
@@ -1420,12 +1683,12 @@ const effectiveCharacterProfiles = computed<Record<string, any>>(() => {
 })
 const chatHistoryRef = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
-const openRouterModels = ref<any[]>([])
-const pollinationsModels = ref<any[]>([])
-const openCodeGoModels = ref<any[]>([])
+const modelsByProvider = ref<Partial<Record<StoryProviderId, ModelChoice[]>>>({})
+let refreshGeneration = 0
 const isRestoring = ref(false)
 const needsJsonReminder = ref(false)
 const isDev = import.meta.env.DEV
+const isDebugModeActive = computed(() => isDev && debugModeEnabled.value)
 
 const {
   showRemindersDropdown,
@@ -1453,39 +1716,15 @@ const setRandomLoadingMessage = () => {
   loadingStatus.value = loadingMessages[Math.floor(Math.random() * loadingMessages.length)]
 }
 
-// Models/providers that have native web search in OpenRouter
+const modelOptions = computed(() => modelsByProvider.value[apiProvider.value] ?? [])
 
-// Options
-// Handled by llmUtils.ts
-
-const modelOptions = computed(() => {
-  if (apiProvider.value === 'gemini') {
-    return [
-      { label: 'Gemini 2.5 Flash', value: 'gemini-2.5-flash' },
-      { label: 'Gemini 2.5 Pro', value: 'gemini-2.5-pro' },
-      { label: 'Gemini 3.1 Flash-Lite', value: 'gemini-3.1-flash-lite' },
-      { label: 'Gemini 3.5 Flash', value: 'gemini-3.5-flash' },
-      { label: 'Gemini 3 Flash', value: 'gemini-3-flash-preview' },
-      { label: 'Gemini 3.1 Pro', value: 'gemini-3.1-pro-preview' }
-    ]
-  } else if (apiProvider.value === 'openrouter') {
-    return openRouterModels.value
-  } else if (apiProvider.value === 'opencode-go') {
-    return openCodeGoModels.value
-  } else if (apiProvider.value === 'pollinations') {
-    return pollinationsModels.value
-  }
-
-  return []
-})
+const localModelOptions = computed(() => modelsByProvider.value.local ?? [])
 
 const providerRequiresApiKey = computed(() => apiProvider.value !== 'local')
 
 const isApiKeyMissing = computed(() => providerRequiresApiKey.value && !apiKey.value.trim())
 
-// Computed
-
-const computedUsesWikiFetch = computed(() => usesWikiFetch(apiProvider.value, model.value))
+const computedUsesWikiFetch = computed(() => providerUsesWiki(apiProvider.value, model.value))
 
 const computedUsesPollinationsAutoFallback = computed(() => usesPollinationsAutoFallback(apiProvider.value, model.value))
 
@@ -1495,32 +1734,93 @@ const isCompactSummaryDisabled = computed(() => {
   return isApiKeyMissing.value || isLoading.value || tokenUsage.value === 'goddess' || summaryJustCompacted.value || storySummary.value.length < COMPACT_MIN_LENGTH || (summarizationSuccessCount.value === 0 && !storySummary.value)
 })
 
-const refreshPollinationsModels = async () => {
-  const trimmedApiKey = apiKey.value.trim()
+const getApiKeyForProvider = (id: StoryProviderId) => (id === 'local' ? localApiKey.value : apiKey.value)
 
-  if (!trimmedApiKey) {
-    pollinationsModels.value = []
-    if (apiProvider.value === 'pollinations') {
-      model.value = ''
-    }
-    return
-  }
+const getModelForProvider = (id: StoryProviderId) => (id === 'local' ? localModel.value : model.value)
 
-  pollinationsModels.value = await fetchPollinationsModels(trimmedApiKey)
-
-  const validModels = pollinationsModels.value.map((m) => m.value)
-  if (!model.value || !validModels.includes(model.value)) {
-    model.value = pollinationsModels.value[0]?.value || ''
+const setModelForProvider = (id: StoryProviderId, value: string) => {
+  if (id === 'local') {
+    localModel.value = value
+  } else {
+    model.value = value
   }
 }
 
-const refreshOpenCodeGoModels = async () => {
-  openCodeGoModels.value = await fetchOpenCodeGoModels(apiKey.value.trim() || undefined)
+const onUpdateLocalModel = (val: string | null) => {
+  localModel.value = val ?? ''
+}
 
-  const validModels = openCodeGoModels.value.map((m) => m.value)
-  if (!model.value || !validModels.includes(model.value)) {
-    model.value = openCodeGoModels.value[0]?.value || ''
+const currentRun = (messages: { role: string; content: string }[], task: StoryTask): StoryRun => {
+  return {
+    messages,
+    apiKey: getApiKeyForProvider(apiProvider.value),
+    model: apiProvider.value === 'local' ? localModel.value.trim() || undefined : model.value,
+    modeIsGame: mode.value === 'game',
+    reasoningEffort: reasoningEffort.value,
+    enableContextCaching: enableContextCaching.value,
+    includeAnimReason: isDebugModeActive.value,
+    includeReasoning: isDebugModeActive.value && reasoningEffort.value !== 'none',
+    allowWebSearchFallback: allowWebSearchFallback.value,
+    signal: activeAbortController?.signal,
+    enableWebSearch: task === 'native',
+    openRouterSpeed: openRouterSpeed.value,
+    zaiKeyPlan: zaiKeyPlan.value,
+    localUrl: localUrl.value,
+    prompts
   }
+}
+
+let localModelsRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+const refreshModels = async (id: StoryProviderId, current: string | undefined): Promise<void> => {
+  if (id === 'local') {
+    if (localModelsRefreshTimer) {
+      clearTimeout(localModelsRefreshTimer)
+      localModelsRefreshTimer = null
+    }
+    localModelsLoading.value = true
+  }
+
+  const generation = ++refreshGeneration
+  try {
+    const listed = await listStoryModels(id, getApiKeyForProvider(id).trim() || undefined, id === 'local' ? { localUrl: localUrl.value } : undefined)
+    if (generation !== refreshGeneration) {
+      return
+    }
+    if (id === 'local') {
+      localModelsFetchFailed.value = !listed.ok
+      if (!listed.ok) {
+        modelsByProvider.value = { ...modelsByProvider.value, local: [] }
+      }
+    }
+    if (listed.ok) {
+      modelsByProvider.value = { ...modelsByProvider.value, [id]: listed.choices }
+    }
+    if (apiProvider.value !== id || !listed.ok) {
+      return
+    }
+
+    setModelForProvider(id, modelAfterRefresh(id, current, listed.choices))
+  } finally {
+    if (id === 'local' && (generation === refreshGeneration || apiProvider.value !== 'local')) {
+      localModelsLoading.value = false
+    }
+  }
+}
+
+const scheduleLocalModelsRefresh = () => {
+  if (apiProvider.value !== 'local') {
+    return
+  }
+  if (localModelsRefreshTimer) {
+    clearTimeout(localModelsRefreshTimer)
+  }
+  localModelsRefreshTimer = setTimeout(() => {
+    localModelsRefreshTimer = null
+    if (apiProvider.value === 'local') {
+      void refreshModels('local', localModel.value || undefined)
+    }
+  }, 400)
 }
 
 const ensureApiKeyForCurrentProvider = () => {
@@ -1879,15 +2179,25 @@ watch(chatMode, (newVal) => {
 
 watch(apiKey, async (newVal) => {
   localStorage.setItem('nikke_api_key', newVal)
-  if (apiProvider.value === 'pollinations') {
-    await refreshPollinationsModels()
-  } else if (apiProvider.value === 'opencode-go') {
-    await refreshOpenCodeGoModels()
+  if (apiProvider.value === 'local' || !refetchesModelsWhenKeyChanges(apiProvider.value)) {
+    return
   }
+
+  await refreshModels(apiProvider.value, model.value || undefined)
 })
 
 watch(localUrl, (newVal) => {
   localStorage.setItem('nikke_local_url', newVal)
+  scheduleLocalModelsRefresh()
+})
+
+watch(localApiKey, (newVal) => {
+  localStorage.setItem('nikke_local_api_key', newVal)
+  scheduleLocalModelsRefresh()
+})
+
+watch(localModel, (newVal) => {
+  localStorage.setItem('nikke_local_model', newVal)
 })
 
 watch(allowWebSearchFallback, (newVal) => {
@@ -1924,6 +2234,10 @@ watch(tokenUsage, (newVal) => {
 
 watch(enableContextCaching, (newVal) => {
   localStorage.setItem('nikke_enable_context_caching', String(newVal))
+})
+
+watch(debugModeEnabled, (val) => {
+  if (import.meta.env.DEV) localStorage.setItem(DEBUG_MODE_STORAGE_KEY, String(val))
 })
 
 watch(lowContextMode, (val) => {
@@ -2062,31 +2376,15 @@ watch(
   { deep: true }
 )
 
-watch(apiProvider, async (newVal) => {
-  localStorage.setItem('nikke_api_provider', newVal)
+watch(apiProvider, async (id) => {
+  localStorage.setItem('nikke_api_provider', id)
 
-  if (isRestoring.value) return
-
-  // Reset reasoning effort
-  reasoningEffort.value = 'default'
-
-  // Reset model when provider changes
-  if (apiProvider.value === 'gemini') {
-    model.value = 'gemini-3.5-flash'
-  } else if (apiProvider.value === 'opencode-go') {
-    model.value = ''
-    await refreshOpenCodeGoModels()
-  } else if (apiProvider.value === 'openrouter') {
-    model.value = ''
-    openRouterModels.value = await fetchOpenRouterModels()
-
-    if (openRouterModels.value.length > 0) {
-      model.value = openRouterModels.value[0].value
-    }
-  } else if (apiProvider.value === 'pollinations') {
-    model.value = ''
-    await refreshPollinationsModels()
+  if (isRestoring.value) {
+    return
   }
+
+  reasoningEffort.value = 'default'
+  await refreshModels(id, getModelForProvider(id) || undefined)
 })
 
 const checkGuide = () => {
@@ -2124,6 +2422,7 @@ const initializeSettings = async () => {
   if (stored.chatterboxEndpoint !== undefined) chatterboxEndpoint.value = stored.chatterboxEndpoint
   if (stored.tokenUsage !== undefined) tokenUsage.value = stored.tokenUsage
   if (stored.enableContextCaching !== undefined) enableContextCaching.value = stored.enableContextCaching
+  if (isDev && stored.debugMode !== undefined) debugModeEnabled.value = stored.debugMode
   if (stored.autoCompactSummaries !== undefined) autoCompactSummaries.value = stored.autoCompactSummaries
   if (stored.autoCompactFrequency !== undefined) autoCompactFrequency.value = stored.autoCompactFrequency
   if (stored.playerCharacterUseCustom !== undefined) useCustomPlayerCharacter.value = stored.playerCharacterUseCustom
@@ -2138,63 +2437,49 @@ const initializeSettings = async () => {
     market.live2d.backgroundImagesEnabled = stored.backgroundImagesEnabled
   }
 
-  // Provider + model (needs async model fetching)
   if (stored.apiProvider) {
-    apiProvider.value = stored.apiProvider
-
-    const validModels = await resolveProviderModelsForSessionRestore(
-      stored.apiProvider,
-      {
-        refreshOpenCodeGoModels,
-        refreshPollinationsModels,
-        fetchOpenRouterModels: async () => await fetchOpenRouterModels()
-      },
-      {
-        get openRouterModels() {
-          return openRouterModels.value
-        },
-        set openRouterModels(value) {
-          openRouterModels.value = value
-        },
-        get openCodeGoModels() {
-          return openCodeGoModels.value
-        },
-        set openCodeGoModels(value) {
-          openCodeGoModels.value = value
-        },
-        get pollinationsModels() {
-          return pollinationsModels.value
-        },
-        set pollinationsModels(value) {
-          pollinationsModels.value = value
+    const id = parseStoryProviderId(stored.apiProvider)
+    if (id) {
+      apiProvider.value = id
+      const savedProviderModel = id === 'local' ? localModel.value || undefined : stored.model
+      if (id === 'local') {
+        localModelsLoading.value = true
+      }
+      try {
+        const listed = await listStoryModels(id, getApiKeyForProvider(id).trim() || undefined, id === 'local' ? { localUrl: localUrl.value } : undefined)
+        if (id === 'local') {
+          localModelsFetchFailed.value = !listed.ok
+        }
+        if (listed.ok) {
+          modelsByProvider.value = { ...modelsByProvider.value, [id]: listed.choices }
+          const decision = restoredModel(id, savedProviderModel, listed.choices)
+          if (decision.model) setModelForProvider(id, decision.model)
+          if (decision.warning) console.warn(decision.warning)
+        } else {
+          if (id === 'local') {
+            modelsByProvider.value = { ...modelsByProvider.value, local: [] }
+          }
+          if (savedProviderModel) {
+            setModelForProvider(id, savedProviderModel)
+          }
+        }
+      } finally {
+        if (id === 'local') {
+          localModelsLoading.value = false
         }
       }
-    )
-
-    if ((stored.apiProvider !== 'pollinations' && stored.apiProvider !== 'opencode-go') || validModels.length > 0) {
-      const fallbackModel = stored.apiProvider === 'openrouter' ? openRouterModels.value[0]?.value : openCodeGoModels.value[0]?.value
-      const { model: validModel, warning } = validateSavedModel(stored.apiProvider, stored.model, validModels, fallbackModel)
-      if (validModel) model.value = validModel
-      if (warning) console.warn(warning)
     }
   }
 
-  // Ensure models are loaded for the current provider
-  if (apiProvider.value === 'opencode-go' && openCodeGoModels.value.length === 0) {
-    await refreshOpenCodeGoModels()
-  } else if (apiProvider.value === 'openrouter' && openRouterModels.value.length === 0) {
-    openRouterModels.value = await fetchOpenRouterModels()
-    if (openRouterModels.value.length > 0 && !model.value) {
-      model.value = openRouterModels.value[0].value
-    }
-  } else if (apiProvider.value === 'pollinations' && pollinationsModels.value.length === 0) {
-    await refreshPollinationsModels()
+  if (!modelsByProvider.value[apiProvider.value]) {
+    await refreshModels(apiProvider.value, getModelForProvider(apiProvider.value) || undefined)
   }
 
   if (mobileOptimizations.value) {
     applyMobileOptimizationsState(true)
   }
 
+  await nextTick()
   isRestoring.value = false
 }
 
@@ -2259,6 +2544,10 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (localModelsRefreshTimer) {
+    clearTimeout(localModelsRefreshTimer)
+    localModelsRefreshTimer = null
+  }
   delete document.body.dataset[STORY_GEN_LOW_POWER_DATASET_KEY]
   market.live2d.HQassets = originalHQAssets.value
   window.removeEventListener('beforeunload', handleBeforeUnload)
@@ -2292,6 +2581,9 @@ const resetCharacterPlacement = () => {
 const deleteLastMessage = () => {
   if (chatHistory.value.length > 0) {
     chatHistory.value.pop()
+    if (chatHistory.value.length === 0) {
+      counselingScene.value = null
+    }
     clearGameChoiceState()
   }
 }
@@ -2313,7 +2605,7 @@ const saveSession = () => {
     },
     enableAnimationReplay: enableAnimationReplay.value,
     apiProvider: apiProvider.value,
-    model: model.value,
+    model: getModelForProvider(apiProvider.value),
     playbackMode: playbackMode.value,
     yapEnabled: market.live2d.yapEnabled,
     ttsEnabled: ttsEnabled.value,
@@ -2325,8 +2617,11 @@ const saveSession = () => {
     enableContextCaching: enableContextCaching.value,
     allowWebSearchFallback: allowWebSearchFallback.value,
     reasoningEffort: reasoningEffort.value,
+    openRouterSpeed: openRouterSpeed.value,
+    zaiKeyPlan: zaiKeyPlan.value,
     autoCompactSummaries: autoCompactSummaries.value,
-    autoCompactFrequency: autoCompactFrequency.value
+    autoCompactFrequency: autoCompactFrequency.value,
+    counselingSessionId: counselingScene.value?.sessionId
   })
 
   downloadSessionFile(sessionData)
@@ -2421,39 +2716,30 @@ const handleFileUpload = (event: Event) => {
           mode.value = data.mode
         }
 
-        // Restore Settings — build valid model list, then validate
         if (data.settings) {
-          const savedProvider = data.settings.apiProvider
-          const validModels = await resolveProviderModelsForSessionRestore(
-            savedProvider,
-            {
-              refreshOpenCodeGoModels,
-              refreshPollinationsModels,
-              fetchOpenRouterModels: async () => await fetchOpenRouterModels()
-            },
-            {
-              get openRouterModels() {
-                return openRouterModels.value
-              },
-              set openRouterModels(value) {
-                openRouterModels.value = value
-              },
-              get openCodeGoModels() {
-                return openCodeGoModels.value
-              },
-              set openCodeGoModels(value) {
-                openCodeGoModels.value = value
-              },
-              get pollinationsModels() {
-                return pollinationsModels.value
-              },
-              set pollinationsModels(value) {
-                pollinationsModels.value = value
+          const sessionId = parseStoryProviderId(String(data.settings.apiProvider ?? ''))
+          let choices: ModelChoice[] = []
+          if (sessionId) {
+            const listed = await listStoryModels(sessionId, getApiKeyForProvider(sessionId).trim() || undefined, sessionId === 'local' ? { localUrl: localUrl.value } : undefined)
+            if (sessionId === 'local') {
+              localModelsFetchFailed.value = !listed.ok
+            }
+            if (listed.ok) {
+              choices = listed.choices
+              modelsByProvider.value = { ...modelsByProvider.value, [sessionId]: listed.choices }
+            } else {
+              if (sessionId === 'local') {
+                modelsByProvider.value = { ...modelsByProvider.value, local: [] }
+              } else if (modelsByProvider.value[sessionId]) {
+                choices = modelsByProvider.value[sessionId] ?? []
+              }
+              if (choices.length === 0 && typeof data.settings.model === 'string' && data.settings.model) {
+                choices = [{ label: data.settings.model, value: data.settings.model }]
               }
             }
-          )
+          }
 
-          const validated = validateSessionSettings(data.settings, validModels)
+          const validated = validateSessionSettings(data.settings, choices)
           const modelWarning = applyValidatedSessionSettings({
             validated,
             playbackMode,
@@ -2467,22 +2753,23 @@ const handleFileUpload = (event: Event) => {
             enableContextCaching,
             allowWebSearchFallback,
             reasoningEffort,
+            openRouterSpeed,
+            zaiKeyPlan,
             autoCompactSummaries,
             autoCompactFrequency,
             apiProvider,
-            model
+            model: sessionId === 'local' ? localModel : model
           })
           if (modelWarning) {
             chatHistory.value.push({ role: 'system', content: modelWarning })
           }
         }
 
-        // Ensure a minimum context window upon restore
         lastSummarizedIndex.value = adjustLastSummarizedIndex(chatHistory.value.length, lastSummarizedIndex.value, tokenUsage.value)
 
+        await nextTick()
         isRestoring.value = false
 
-        // Mark this as a loaded session so overflow detection can handle large unsummarized portions
         isLoadedSession.value = true
 
         // Clear input value so same file can be selected again if needed
@@ -2493,6 +2780,12 @@ const handleFileUpload = (event: Event) => {
 
         // Scroll to bottom
         scrollToBottom()
+
+        const parsedCounselingScene = await parseCounselingSceneAnchor(data.counselingSessionId)
+        if (parsedCounselingScene.status === 'rejected') {
+          console.warn('Rejected counseling session id from save file', data.counselingSessionId)
+        }
+        counselingScene.value = parsedCounselingScene.status === 'ready' ? parsedCounselingScene.anchor : null
 
         // Add system message to confirm restore
         chatHistory.value.push({ role: 'system', content: 'Session restored successfully.' })
@@ -2584,7 +2877,11 @@ const buildAiTurnContext = (logTag: string) => ({
 })
 
 const sendMessage = async () => {
-  if (!userInput.value.trim() || isLoading.value) return
+  const interruptingCounseling = counselingActive.value
+  if (interruptingCounseling) abortCounselingPlayback()
+
+  if (!userInput.value.trim()) return
+  if (isLoading.value && !interruptingCounseling) return
   if (!ensureApiKeyForCurrentProvider()) return
   if (gameChoices.value.length > 0 || pendingGameChoices.value.length > 0 || choicesAwaitingReveal.value) return
 
@@ -2625,7 +2922,35 @@ const regenerateResponse = async () => {
   }
 }
 
+const armCloseWithoutContinue = () => {
+  ignoreContinueUntil = Date.now() + 500
+}
+
+const abortCounselingPlayback = () => {
+  counselingToken += 1
+  counselingActive.value = false
+  counselingPhase.value = null
+  if (isTyping.value) stopTypewriter()
+  clearGameChoiceState({ resolvePendingWait: true })
+  abortCurrentPlaybackForChoice.value = false
+}
+
+const leaveCounselingReplay = () => {
+  if (!counselingActive.value && counselingPhase.value === null) {
+
+    return
+  }
+
+  abortCounselingPlayback()
+  isLoading.value = false
+  waitingForNext.value = false
+  nikkeOverlayVisible.value = false
+  selectedMessageIndex.value = null
+  armCloseWithoutContinue()
+}
+
 const stopGeneration = () => {
+  abortCounselingPlayback()
   isStopped.value = true
   isLoading.value = false
   nikkeOverlayVisible.value = false
@@ -2645,9 +2970,29 @@ const stopGeneration = () => {
   clearGameChoiceState({ resolvePendingWait: true })
 }
 
+const closeNikkeOverlay = () => {
+  nikkeTapState.startedOnInteractive = true
+  const scripted = counselingActive.value || counselingPhase.value !== null
+  stopGeneration()
+  if (scripted) armCloseWithoutContinue()
+}
+
 const nextAction = () => {
+  if (counselingPhase.value === 'ended') {
+    leaveCounselingReplay()
+
+    return
+  }
+
+  if (Date.now() < ignoreContinueUntil) {
+    ignoreContinueUntil = 0
+
+    return
+  }
+
   // Never allow advancing while game choices are pending/visible.
   if (gameChoices.value.length > 0 || choicesAwaitingReveal.value) {
+
     return
   }
   if (nextActionResolver) {
@@ -2677,7 +3022,8 @@ const continueStory = async () => {
 const getUserReminders = (): string => {
   const { text, togglesToClear } = getUserRemindersFromComposable(mode.value, prompts.reminders as Record<string, string>, {
     playerCharacterName: activePlayerCharacterName.value,
-    customPlayerCharacterActive: isCustomPlayerCharacterActive.value
+    customPlayerCharacterActive: isCustomPlayerCharacterActive.value,
+    debugMode: isDebugModeActive.value
   })
 
   const toggleMap: Record<string, Ref<boolean>> = {
@@ -2718,10 +3064,10 @@ const getFormattedAnimationsForContext = () => {
 
 /**
  * Runs the shared tumbling-window summarization logic and applies the
- * returned state mutations to the component refs.  Returns the context
- * suffix (story summary text) and the sliced history to send to the provider.
+ * returned state mutations to the component refs. Returns the sliced
+ * history to send to the provider.
  */
-const runTumblingWindowSummarization = async (contextMsg: string, logTag: string): Promise<{ contextMsg: string; historyToSend: { role: string; content: string }[] }> => {
+const runTumblingWindowSummarization = async (logTag: string): Promise<{ role: string; content: string }[]> => {
   const twResult = await handleTumblingWindowSummarization(
     {
       tokenUsage: tokenUsage.value,
@@ -2755,41 +3101,33 @@ const runTumblingWindowSummarization = async (contextMsg: string, logTag: string
   if (twResult.summarizationSuccessCount !== undefined) summarizationSuccessCount.value = twResult.summarizationSuccessCount
   if (twResult.summaryJustCompacted !== undefined) summaryJustCompacted.value = twResult.summaryJustCompacted
 
-  return {
-    contextMsg: contextMsg + twResult.contextSuffix,
-    historyToSend: twResult.historyToSend
-  }
+  return twResult.historyToSend
 }
 
-const getProviderCalls = (): ProviderCallFunctions => ({
-  callGemini,
-  callOpenRouter,
-  callPollinations,
-  callOpenCodeGo,
-  callLocal
-})
-
-const buildPromptAndDispatch = async (isRetry: boolean, enableWebSearch: boolean, logTag: string): Promise<string> => {
+const buildPromptAndDispatch = async (isRetry: boolean, logTag: string): Promise<string> => {
+  resetModelReasoning()
   const isFirstTurn = chatHistory.value.filter((m) => m.role === 'user').length <= 1
-  const systemPrompt = generateSystemPrompt(enableWebSearch)
+  const promptParts = generateSystemPrompt(false)
   let retryInstruction = isRetry ? prompts.reminders.retry : ''
 
   if (needsJsonReminder.value) {
-    retryInstruction += prompts.reminders.json
+    retryInstruction += isDebugModeActive.value
+      ? injectAnimReasonIntoJsonTemplate(prompts.reminders.json)
+      : prompts.reminders.json
     needsJsonReminder.value = false
   }
 
-  let contextMsg = `Current Character: ${market.live2d.current_id}.\n\nAvailable Animations:\n${getFormattedAnimationsForContext()}`
-
-  const { contextMsg: updatedContextMsg, historyToSend } = await runTumblingWindowSummarization(contextMsg, `[${logTag}]`)
-  contextMsg = updatedContextMsg
-
-  const reminders = getUserReminders()
-  const fullSystemPrompt = `${systemPrompt}\n\n${contextMsg}${retryInstruction}${reminders}`
+  const historyToSend = await runTumblingWindowSummarization(`[${logTag}]`)
+  // Read after summarization. The ref is the summary this turn just wrote. Goddess mode never sends one.
+  const summaryForRequest = tokenUsage.value === 'goddess' ? '' : storySummary.value
+  const systemContent = promptParts.system
+  const animationContext = `Current Character: ${market.live2d.current_id}.\n\nAvailable Animations:\n${getFormattedAnimationsForContext()}`
+  const turnContext = `${promptParts.turnContext}\n\n${animationContext}${retryInstruction}${getUserReminders()}`
+  const dialogueHistory = historyToSend.filter((message) => message.role !== 'system')
 
   let messages: any[] = [
-    { role: 'system', content: fullSystemPrompt },
-    ...historyToSend.map((m) => ({ role: m.role, content: m.content }))
+    { role: 'system', content: systemContent },
+    ...dialogueHistory.map((m) => ({ role: m.role, content: m.content }))
   ]
 
   const firstTurnReminder = buildFirstTurnHonorificsReminder(
@@ -2801,13 +3139,17 @@ const buildPromptAndDispatch = async (isRetry: boolean, enableWebSearch: boolean
     prompts.reminders as Record<string, string>
   )
   messages = injectFirstTurnReminder(messages, firstTurnReminder)
+  messages = attachTurnContext(messages, turnContext)
+  messages = attachStorySummary(messages, summaryForRequest)
+  messages = attachCounselingScene(messages, counselingScene.value)
+  const systemText = messages[0].content
+  logDebug(`[PromptCache] system fingerprint=${fingerprintText(systemText)} chars=${systemText.length}`)
 
-  return await dispatchToProvider(apiProvider.value, messages, enableWebSearch, getProviderCalls())
+  return await runStoryProvider(apiProvider.value, 'story', currentRun(messages, 'story'))
 }
 
 const callAI = async (isRetry: boolean = false): Promise<string> => {
   const isFirstTurn = chatHistory.value.filter((m) => m.role === 'user').length <= 1
-  const enableWebSearch = false
 
   if (isFirstTurn && chatHistory.value.length > 0) {
     const firstPrompt = chatHistory.value[chatHistory.value.length - 1].content
@@ -2840,9 +3182,9 @@ const callAI = async (isRetry: boolean = false): Promise<string> => {
     }
   }
 
-  logDebug(`[callAI] isFirstTurn: ${isFirstTurn}, enableWebSearch: ${enableWebSearch}`)
+  logDebug(`[callAI] isFirstTurn: ${isFirstTurn}, enableWebSearch: false`)
 
-  const response = await buildPromptAndDispatch(isRetry, enableWebSearch, 'callAI')
+  const response = await buildPromptAndDispatch(isRetry, 'callAI')
 
   if (isStopped.value) return response
 
@@ -2865,10 +3207,9 @@ const callAI = async (isRetry: boolean = false): Promise<string> => {
 }
 
 const callAIWithoutSearch = async (isRetry: boolean = false): Promise<string> => {
-  return await buildPromptAndDispatch(isRetry, false, 'callAIWithoutSearch')
+  return await buildPromptAndDispatch(isRetry, 'callAIWithoutSearch')
 }
 
-// Check if the AI response contains a search request for unknown characters
 const checkForSearchRequest = async (response: string, userPrompt: string = ''): Promise<string[] | null> => {
   return checkForSearchRequestUtil(response, userPrompt, {
     characterProfiles: playerCharacterAwareProfiles.value,
@@ -2878,22 +3219,17 @@ const checkForSearchRequest = async (response: string, userPrompt: string = ''):
   })
 }
 
-// Fetch wiki page content directly and have the model summarize it
-// Used for OpenRouter models that don't have native web search.
-// We are using a Cloudflare Worker proxy to avoid CORS issues.
-// Its code is open-sourced and available in the
-
-// Wrapper functions for web search
-const wrappedSearchForCharactersWithNativeSearch = async (characterNames: string[]) => {
-  return searchForCharactersWithNativeSearch(characterNames, characterProfiles.value, apiProvider.value, callGemini, callOpenRouter, callPollinations, callOpenCodeGo)
-}
-
-const wrappedSearchForCharactersViaWikiFetch = async (characterNames: string[]) => {
-  return searchForCharactersViaWikiFetch(characterNames, characterProfiles.value, apiProvider.value, callGemini, callOpenRouter, callPollinations, callOpenCodeGo)
-}
-
 const wrappedSearchForCharacters = async (characterNames: string[]) => {
-  return searchForCharacters(characterNames, characterProfiles.value, allowWebSearchFallback.value, apiProvider.value, model.value, loadingStatus, setRandomLoadingMessage, wrappedSearchForCharactersWithNativeSearch, wrappedSearchForCharactersViaWikiFetch)
+  return searchForCharacters(
+    characterNames,
+    characterProfiles.value,
+    allowWebSearchFallback.value,
+    apiProvider.value,
+    model.value,
+    loadingStatus,
+    setRandomLoadingMessage,
+    (mode, msgs) => runStoryProvider(apiProvider.value, mode, currentRun(msgs, mode))
+  )
 }
 
 const generateSystemPrompt = (enableWebSearch: boolean) => {
@@ -2914,74 +3250,12 @@ const generateSystemPrompt = (enableWebSearch: boolean) => {
     customPlayerCharacterActive: isCustomPlayerCharacterActive.value,
     backgroundImagesEnabled: isBgReady,
     backgroundImageMap: isBgReady ? market.live2d.backgroundImageMap : undefined,
-    currentBackgroundFilename: isBgReady ? market.live2d.currentBackground : undefined
+    currentBackgroundFilename: isBgReady ? market.live2d.currentBackground : undefined,
+    debugMode: isDebugModeActive.value
   })
 }
 
-const callOpenRouter = async (messages: any[], searchUrl?: string, enableWebSearch: boolean = false) => {
-  return await callOpenRouterImpl(messages, {
-    model: model.value,
-    apiKey: apiKey.value,
-    enableContextCaching: enableContextCaching.value,
-    allowWebSearchFallback: allowWebSearchFallback.value,
-    modeIsGame: mode.value === 'game',
-    enableWebSearch,
-    searchUrl,
-    prompts,
-    reasoningEffort: reasoningEffort.value,
-    signal: activeAbortController?.signal
-  })
-}
-
-const callGemini = async (messages: any[], enableWebSearch: boolean = false) => {
-  return await callGeminiImpl(messages, {
-    model: model.value,
-    apiKey: apiKey.value,
-    allowWebSearchFallback: allowWebSearchFallback.value,
-    enableWebSearch,
-    reasoningEffort: reasoningEffort.value,
-    signal: activeAbortController?.signal
-  })
-}
-
-const callPollinations = async (messages: any[], enableWebSearch: boolean = false) => {
-  return await callPollinationsImpl(messages, {
-    model: model.value,
-    apiKey: apiKey.value,
-    allowWebSearchFallback: allowWebSearchFallback.value,
-    modeIsGame: mode.value === 'game',
-    enableWebSearch,
-    reasoningEffort: reasoningEffort.value,
-    enableContextCaching: enableContextCaching.value,
-    signal: activeAbortController?.signal
-  })
-}
-
-const callOpenCodeGo = async (messages: any[]) => {
-  return await callOpenCodeGoImpl(messages, {
-    model: model.value,
-    apiKey: apiKey.value,
-    modeIsGame: mode.value === 'game',
-    reasoningEffort: reasoningEffort.value,
-    enableContextCaching: enableContextCaching.value,
-    signal: activeAbortController?.signal
-  })
-}
-
-const callLocal = async (messages: any[]) => {
-  return await callLocalImpl(messages, {
-    apiKey: apiKey.value,
-    localUrl: localUrl.value,
-    modeIsGame: mode.value === 'game',
-    reasoningEffort: reasoningEffort.value,
-    signal: activeAbortController?.signal
-  })
-}
-
-const handleGameChoice = (choice: any) => {
-  // IMPORTANT: Do NOT call sendMessage() here.
-  // sendMessage() is already running (it plays actions while isLoading is true).
-  // Calling it again causes concurrent requests and breaks the existing loading spinner.
+const queueGameChoice = (choice: any) => {
   const choiceTextToSend = formatChoiceAsUserTurn(choice)
 
   pendingGameChoiceText.value = choiceTextToSend
@@ -3033,6 +3307,10 @@ const replayMessage = async (msg: any, index: number) => {
 
 const processAIResponse = async (responseStr: string, depth: number = 0, autoRetryAttempted: boolean = false) => {
   loadingStatus.value = 'Processing response...'
+  const thinking = consumeModelReasoning()
+  if (thinking && isDebugModeActive.value && reasoningEffort.value !== 'none') {
+    logDebug('AI Thinking:', thinking)
+  }
   logDebug('Raw AI Response:', responseStr)
 
   // Check for empty or too-short responses (model sometimes returns nothing)
@@ -3082,21 +3360,15 @@ const processAIResponse = async (responseStr: string, depth: number = 0, autoRet
       }
       logDebug('Fallback parsing successful:', data)
 
-      // Enrich fallback-parsed actions with animations (fallback parsing usually assigns idle).
-      // Keep any existing non-idle animations if present.
       try {
         data = await enrichActionsWithAnimations(data, {
-          apiProvider: apiProvider.value,
-          apiKey: apiKey.value,
-          model: apiProvider.value === 'local' ? undefined : model.value,
           currentCharacterId: market.live2d.current_id,
           filteredAnimations: getFilteredAnimations(market.live2d.animations),
           animationEnrichmentPrompt: prompts.animationEnrichment,
           preserveExistingAnimations: true,
-          localUrl: localUrl.value,
           rawResponseText: responseStr,
           characterAnimations: animationCache.value,
-          signal: activeAbortController?.signal
+          complete: (msgs) => runStoryProvider(apiProvider.value, 'enrich', currentRun(msgs, 'enrich'))
         })
       } catch (e) {
         console.warn('[processAIResponse] Animation enrichment (fallback) failed; using existing animations', e)
@@ -3285,7 +3557,7 @@ const processMemoryBlock = (memory: Record<string, any>) => {
       const localProfile = variantKey ? (variantCharacterProfiles as any)[resolvedKey] : (localCharacterProfiles as any)[resolvedKey]
       newProfiles[charName] = {
         ...localProfile,
-        id: localProfile.id || l2d.find((c) => c.name.toLowerCase() === charName.toLowerCase())?.id
+        id: localProfile.id || findCharacterIdByName(charName)
       }
 
       if (variantKey && charName.includes(':')) {
@@ -3315,7 +3587,7 @@ const processMemoryBlock = (memory: Record<string, any>) => {
         cleanedProfile.relationships = Object.keys(relationships).length > 0 ? relationships : undefined
       }
 
-      const char = l2d.find((c) => c.name.toLowerCase() === charName.toLowerCase())
+      const char = findCharacterByName(charName)
       if (char) cleanedProfile.id = char.id
 
       const localColorKey = Object.keys(localCharacterProfiles).find((k) => k.toLowerCase() === charName.toLowerCase())
@@ -3378,7 +3650,7 @@ const resolveEffectiveCharId = (data: any): string => {
     const speakerMatch = data.text ? data.text.match(/^\s*(?:\*\*)?([^*]+?)(?:\*\*)?\s*:\s*/) : null
     if (speakerMatch) {
       const speakerName = speakerMatch[1].trim()
-      const charObj = l2d.find((c) => c.name.toLowerCase() === speakerName.toLowerCase())
+      const charObj = findCharacterByName(speakerName)
       if (charObj && charObj.id !== market.live2d.current_id) {
         logDebug(`[Chat] Detected speaker '${speakerName}' in text. Switching from 'current' to: ${charObj.id}`)
         effectiveCharId = charObj.id
@@ -3474,7 +3746,7 @@ const buildCharacterUpdatePromise = async (data: any, effectiveCharId: string): 
     return effectiveCharId
   }
 
-  const charObj = l2d.find((c) => c.id.toLowerCase() === data.character.toLowerCase() || c.name.toLowerCase() === data.character.toLowerCase())
+  const charObj = findCharacterByIdOrName(data.character)
   if (!charObj) {
     console.warn(`[Chat] Character not found: ${data.character}`)
     return effectiveCharId
@@ -3620,13 +3892,17 @@ const handlePlaybackWait = async (data: any, calculatedYapDuration: number) => {
   return false
 }
 
+const counselingPlaybackCancelled = (token: number | null) => token !== null && token !== counselingToken
+
 const executeAction = async (data: any) => {
+  const counselingActionToken = counselingActive.value ? counselingToken : null
   logDebug('Executing Action:', data)
 
   market.live2d.isYapping = false
   await new Promise((r) => setTimeout(r, 100))
 
   if (data.debug_info) logDebug('[AI Debug Info]:', data.debug_info)
+  if (data.anim_reason) logDebug('[AI anim_reason]:', data.anim_reason)
 
   if (data.characterProfile || data.characterProfiles) {
     const legacyData = data.characterProfile || data.characterProfiles
@@ -3677,6 +3953,8 @@ const executeAction = async (data: any) => {
       await characterUpdatePromise
     }
 
+    if (counselingPlaybackCancelled(counselingActionToken)) return
+
     if (data.speaking) {
       const name = resolveSpeakerName(effectiveCharId, content)
       if (name) {
@@ -3711,8 +3989,135 @@ const executeAction = async (data: any) => {
     await characterUpdatePromise
   }
 
+  if (counselingPlaybackCancelled(counselingActionToken)) return
+
   const wasChoice = await handlePlaybackWait(data, calculatedYapDuration)
   if (wasChoice) return
+}
+
+const runCounselingSession = async (counselingSession: CounselingSession) => {
+  const token = ++counselingToken
+  counselingActive.value = true
+  counselingPhase.value = 'playing'
+  isStopped.value = false
+
+  try {
+    let lineId: string | undefined = counselingSession.openingLineId
+
+    while (lineId) {
+      if (token !== counselingToken) return
+
+      const counselingLine = counselingLineById(counselingSession, lineId)
+      if (!counselingLine) return
+
+      if (!('choices' in counselingLine) && !counselingLine.next) {
+        counselingPhase.value = 'ended'
+      }
+
+      isStopped.value = false
+      isLoading.value = true
+      loadingStatus.value = 'Playing counseling...'
+      nikkeOverlayVisible.value = true
+      await executeAction(counselingLineToAction(counselingLine))
+
+      if (token !== counselingToken) return
+
+      if ('choices' in counselingLine) {
+        const chosen = pendingGameChoiceText.value
+        pendingGameChoiceText.value = null
+        abortCurrentPlaybackForChoice.value = false
+        if (!chosen) return
+
+        chatHistory.value.push({ role: 'user', content: chosen })
+        lastPrompt.value = chosen
+        scrollToBottom()
+        lineId = choiceJumpTarget(counselingLine, chosen) ?? undefined
+        continue
+      }
+
+      lineId = counselingLine.next
+    }
+  } finally {
+    if (token === counselingToken) {
+      counselingPhase.value = 'ended'
+      counselingActive.value = true
+      isLoading.value = false
+      waitingForNext.value = false
+    }
+  }
+}
+
+const startCounselingSession = async (characterId: string, sessionId: string) => {
+  if (isLoading.value || loadingCounselingSessionId.value !== null) return
+
+  const menuCharacter = counselingMenuEntries.value.find((entry) => entry.id === characterId)
+  if (!menuCharacter) return
+
+  const selection = getSelectionForName(menuCharacter.name, characterCatalog)
+  if (!selection) return
+
+  if (chatHistory.value.length > 0) {
+    const confirmed = window.confirm('Start this counseling session? The current story will be replaced.')
+    if (!confirmed) return
+  }
+
+  loadingCounselingSessionId.value = sessionId
+  counselingIndexError.value = null
+
+  let character
+  try {
+    character = await loadCounselingCharacter(characterId)
+  } catch (error) {
+    console.error('Failed to load counseling character:', error)
+    counselingIndexError.value = `Failed to load counseling session for ${menuCharacter.name}. Please try again.`
+    loadingCounselingSessionId.value = null
+
+    return
+  } finally {
+    loadingCounselingSessionId.value = null
+  }
+
+  const session = character.sessions.find((entry) => entry.id === sessionId)
+  if (!session) {
+    counselingIndexError.value = `Counseling session ${sessionId} was not found for ${menuCharacter.name}.`
+
+    return
+  }
+
+  clearGameChoiceState()
+  rotateOpenCodeGoSessionId()
+  chatHistory.value = []
+  counselingScene.value = counselingSceneAnchor(character, session)
+  characterProfiles.value = {}
+  characterProgression.value = {}
+  storySummary.value = ''
+  lastSummarizedIndex.value = 0
+  summarizationRetryPending.value = false
+  summarizationAttemptCount.value = 0
+  summarizationLastError.value = null
+  summarizationSuccessCount.value = 0
+  summaryJustCompacted.value = false
+  isLoadedSession.value = false
+  lastPrompt.value = ''
+  market.live2d.isVisible = false
+  market.live2d.clearActiveBackground()
+  selectedMessageIndex.value = null
+  mode.value = 'game'
+  useCustomPlayerCharacter.value = false
+  realisticModeEnabled.value = false
+  debugModeEnabled.value = false
+  if (chatMode.value !== 'nikke') chatMode.value = 'nikke'
+  rosterRows.value = [{
+    key: `counseling-${session.id}`,
+    selection: selection.selection,
+    skinId: selection.skinId,
+    source: 'user'
+  }]
+  ensureValidSelectedPlayerCharacter()
+  showPresetsModal.value = false
+  nikkeOverlayVisible.value = true
+
+  void runCounselingSession(session)
 }
 
 const resetSession = () => {
@@ -3722,10 +4127,12 @@ const resetSession = () => {
 
   if (confirmed) {
     clearGameChoiceState()
+    rotateOpenCodeGoSessionId()
 
     // Resetting the story should not keep the previous visual scene pinned to the
     // page background, so clear any active blob URL even if the pack stays loaded.
     chatHistory.value = []
+    counselingScene.value = null
     characterProfiles.value = {}
     characterProgression.value = {}
     storySummary.value = ''
@@ -3771,15 +4178,9 @@ const summarizeChunk = async (messages: { role: string; content: string }[]): Pr
 
   try {
     const summary = await summarizeChunkImpl(messages, {
-      apiProvider: apiProvider.value,
-      apiKey: apiKey.value,
-      model: model.value,
-      localUrl: localUrl.value,
       prompts,
-      enableContextCaching: enableContextCaching.value,
-      reasoningEffort: reasoningEffort.value,
-      signal: activeAbortController?.signal,
-      existingSummary: storySummary.value
+      existingSummary: storySummary.value,
+      complete: (msgs) => runStoryProvider(apiProvider.value, 'summarize', currentRun(msgs, 'summarize'))
     })
 
     if (summary) {
@@ -3807,14 +4208,8 @@ const performCompaction = async (): Promise<boolean> => {
 
   try {
     const compacted = await compactSummaryImpl(storySummary.value, {
-      apiProvider: apiProvider.value,
-      apiKey: apiKey.value,
-      model: model.value,
-      localUrl: localUrl.value,
       prompts,
-      enableContextCaching: enableContextCaching.value,
-      reasoningEffort: reasoningEffort.value,
-      signal: activeAbortController?.signal
+      complete: (msgs) => runStoryProvider(apiProvider.value, 'compact', currentRun(msgs, 'compact'))
     })
 
     if (compacted && compacted.trim().length > 0) {
@@ -4513,6 +4908,45 @@ const saveSummaryEdit = () => {
   gap: 12px;
   max-height: 60vh;
   overflow-y: auto;
+}
+
+.counseling-character-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.counseling-character {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  color: #e0e0e0;
+  font-family: inherit;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.counseling-character-chevron {
+  color: #aaa;
+  transition: transform 0.15s ease;
+
+  &.open {
+    transform: rotate(90deg);
+  }
+}
+
+.counseling-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-left: 12px;
 }
 
 .preset-item {

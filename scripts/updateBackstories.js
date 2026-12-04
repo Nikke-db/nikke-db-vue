@@ -11,6 +11,7 @@
  *   node scripts/updateBackstories.js --no-skip-existing           # Re-process all characters
  *   node scripts/updateBackstories.js --skip-preview                # In update mode, save without confirmation
  *   node scripts/updateBackstories.js --mode update --update-scope all --provider gemini --skip-preview
+ *   node scripts/updateBackstories.js --mode update --update-scope selected --char-names "Rapi,Anis: Sparkling Summer" --provider gemini --skip-preview
  *   node scripts/updateBackstories.js --mode create --char-name "New Nikke" --target-file base --force --provider openrouter
  *   node scripts/updateBackstories.js --mode base --shard 1/4 --non-interactive --json-output
  *
@@ -20,9 +21,12 @@
  *   --non-interactive     Disable all interactive prompts; requires --mode and other mode-specific flags
  *   --mode <name>         Set mode: base, variants, visual, create, commander, or update
  *   --char-name <name>    Character name for create mode or --update-scope single
+ *   --char-names <list>   Comma-separated names for --update-scope selected
  *   --target-file <name>  Target JSON file for create mode: base (default) or variants
- *   --update-scope <name> Scope for update mode: single (requires --char-name) or all (default)
+ *   --update-scope <name> Scope for update mode: single (requires --char-name), selected (requires --char-names), or all (default)
  *   --provider <name>     API provider: gemini, openrouter, or pollinations
+ *   --openrouter-model    OpenRouter model id. Listed choices: openrouter/auto (Auto, default), x-ai/grok-4.3, z-ai/glm-5.2, deepseek/deepseek-v4.1-flash. Any other id is accepted.
+ *   --cost-tier           Auto router cost_tier when the model is openrouter/auto: low, medium (default), or high
  *   --pollinations-model  Pollinations model: grok (default), grok-large, or claude-fast
  *   --force               Skip overwrite confirmation in create mode
  *   --json-output         Print machine-readable JSON result on the last line
@@ -46,12 +50,36 @@ const WIKI_PROXY_URL = 'https://nikke-wiki-proxy.rhysticone.workers.dev'
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:generateContent'
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const POLLINATIONS_API_URL = 'https://gen.pollinations.ai/v1/chat/completions'
-const OPENROUTER_MODEL = 'x-ai/grok-4.3'
+const OPENROUTER_AUTO_MODEL = 'openrouter/auto'
+let OPENROUTER_MODEL = OPENROUTER_AUTO_MODEL
+const OPENROUTER_MODELS = [OPENROUTER_AUTO_MODEL, 'x-ai/grok-4.3', 'z-ai/glm-5.2', 'deepseek/deepseek-v4.1-flash']
+const OPENROUTER_COST_TIERS = ['low', 'medium', 'high']
+let OPENROUTER_COST_TIER = 'medium'
 const POLLINATIONS_MODELS = ['grok', 'grok-large', 'claude-fast']
+const OPENROUTER_MODEL_CAPABILITIES = {
+  [OPENROUTER_AUTO_MODEL]: 'image',
+  'x-ai/grok-4.3': 'image',
+  'z-ai/glm-5.2': 'text',
+  'deepseek/deepseek-v4.1-flash': 'image'
+}
+const POLLINATIONS_MODEL_CAPABILITIES = {
+  grok: 'image',
+  'grok-large': 'image',
+  'claude-fast': 'image'
+}
+const GEMINI_MODEL_CAPABILITY = 'image'
+const VISION_MODEL_CHOICES = {
+  openrouter: ['deepseek/deepseek-v4.1-flash', 'x-ai/grok-4.3'],
+  pollinations: ['grok', 'grok-large', 'claude-fast']
+}
 const RATE_LIMIT_MS = parseInt(process.env.RATE_LIMIT_MS) || 2000
 
 const PROFILES_BASE_PATH = path.join(__dirname, '..', 'src', 'utils', 'json', 'characterProfiles.json')
 const PROFILES_VARIANTS_PATH = path.join(__dirname, '..', 'src', 'utils', 'json', 'characterProfilesVariants.json')
+const L2D_PATH = path.join(__dirname, '..', 'src', 'utils', 'json', 'l2d.json')
+const FILTERED_IDS_PATH = path.join(__dirname, '..', 'src', 'utils', 'json', 'filteredCharacterIds.json')
+const SKIN_OVERRIDES_PATH = path.join(__dirname, '..', 'src', 'utils', 'json', 'skinOverrides.json')
+const COLORS_URL = 'https://nkas.pages.dev/nk_data/colors.json'
 
 function getArgValue(flag) {
   const idx = process.argv.indexOf(flag)
@@ -85,12 +113,15 @@ function applyShard(characters) {
 const args = process.argv.slice(2)
 const SKIP_EXISTING = !args.includes('--no-skip-existing')
 const SKIP_PREVIEW = args.includes('--skip-preview')
-const NON_INTERACTIVE = args.includes('--non-interactive') || !process.stdin.isTTY
+let NON_INTERACTIVE = args.includes('--non-interactive') || !process.stdin.isTTY
 const CLI_MODE = getArgValue('--mode')
 const CLI_CHAR_NAME = getArgValue('--char-name')
+const CLI_CHAR_NAMES = getArgValue('--char-names')
 const CLI_TARGET_FILE = getArgValue('--target-file')
 const CLI_UPDATE_SCOPE = getArgValue('--update-scope')
 const CLI_PROVIDER = getArgValue('--provider')
+const CLI_OPENROUTER_MODEL = getArgValue('--openrouter-model')
+const CLI_COST_TIER = getArgValue('--cost-tier')
 const CLI_POLLINATIONS_MODEL = getArgValue('--pollinations-model')
 const CLI_FORCE = args.includes('--force')
 const CLI_JSON_OUTPUT = args.includes('--json-output')
@@ -108,7 +139,8 @@ let CREATE_PROFILES_PATH = null
 
 // Update mode state
 let UPDATE_CHAR_NAME = null // single character name, or null for all
-let UPDATE_SCOPE = 'all' // 'single' or 'all'
+let UPDATE_SCOPE = 'all' // 'single', 'selected', or 'all'
+let UPDATE_SELECTED_NAMES = null // names kept when UPDATE_SCOPE is 'selected'
 
 // API Provider selection
 let API_PROVIDER = null
@@ -116,8 +148,14 @@ let GEMINI_API_KEY = process.env.GEMINI_API_KEY
 let OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY
 let POLLINATIONS_API_KEY = process.env.POLLINATIONS_API_KEY
 let POLLINATIONS_MODEL = null
+let OPENROUTER_MODEL_SELECTED = false
+let visualModelDecision = null
+let promptInput = null
+let promptOutput = null
 
-if (!GEMINI_API_KEY && !OPENROUTER_API_KEY && !POLLINATIONS_API_KEY) {
+const isDirectRun = require.main === module
+
+if (isDirectRun && !GEMINI_API_KEY && !OPENROUTER_API_KEY && !POLLINATIONS_API_KEY) {
   console.error('Error: GEMINI_API_KEY, OPENROUTER_API_KEY, or POLLINATIONS_API_KEY environment variable is required')
   console.error('Set one with:')
   console.error('  export GEMINI_API_KEY=your_gemini_key_here')
@@ -138,6 +176,13 @@ function getProviderDisplayName() {
 function getProviderLogLabel() {
   if (API_PROVIDER === 'pollinations' && POLLINATIONS_MODEL) {
     return `${getProviderDisplayName()} (${POLLINATIONS_MODEL})`
+  }
+  if (API_PROVIDER === 'openrouter') {
+    if (OPENROUTER_MODEL === OPENROUTER_AUTO_MODEL) {
+      return `${getProviderDisplayName()} (${OPENROUTER_MODEL}, cost_tier ${OPENROUTER_COST_TIER})`
+    }
+
+    return `${getProviderDisplayName()} (${OPENROUTER_MODEL})`
   }
   return getProviderDisplayName()
 }
@@ -257,6 +302,149 @@ const WIKI_NAME_MAPPINGS_VARIANTS = {}
 
 // Utility: Delay function for rate limiting
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function ask(question) {
+  const rl = readline.createInterface({
+    input: promptInput || process.stdin,
+    output: promptOutput || process.stdout
+  })
+
+  return new Promise((resolve) => {
+    rl.question(question, (answer) => {
+      rl.close()
+      resolve(String(answer || '').trim())
+    })
+  })
+}
+
+function getModelCapability() {
+  if (API_PROVIDER === 'gemini') return GEMINI_MODEL_CAPABILITY
+  if (API_PROVIDER === 'pollinations') {
+    return POLLINATIONS_MODEL_CAPABILITIES[POLLINATIONS_MODEL] || 'text'
+  }
+  if (API_PROVIDER === 'openrouter') {
+    return OPENROUTER_MODEL_CAPABILITIES[OPENROUTER_MODEL] || 'text'
+  }
+
+  return 'text'
+}
+
+function visionModelChoices() {
+  if (API_PROVIDER === 'openrouter') return VISION_MODEL_CHOICES.openrouter
+  if (API_PROVIDER === 'pollinations') return VISION_MODEL_CHOICES.pollinations
+
+  return []
+}
+
+async function promptVisionModelId() {
+  const choices = visionModelChoices()
+  console.log('\nWhich model should run the visual analysis?')
+  choices.forEach((id, index) => {
+    const note = id === 'deepseek/deepseek-v4.1-flash' ? ' (example)' : ''
+    console.log(`${index + 1}) ${id}${note}`)
+  })
+  const typeIndex = choices.length + 1
+  console.log(`${typeIndex}) Type a model id`)
+
+  const answer = await ask(`\nEnter choice (1-${typeIndex}): `)
+  const picked = parseInt(answer, 10)
+  if (picked >= 1 && picked <= choices.length) {
+    return choices[picked - 1]
+  }
+  if (answer === String(typeIndex)) {
+    const customId = await ask('Enter model id: ')
+    if (!customId) {
+      console.log('No model id provided.')
+
+      return null
+    }
+
+    return customId
+  }
+
+  console.log('No model selected.')
+
+  return null
+}
+
+// A text model waits for yes or no. Yes retries only the visual section.
+async function prepareVisualModel() {
+  if (visualModelDecision) return visualModelDecision
+
+  if (getModelCapability() === 'image') {
+    visualModelDecision = { skip: false, modelId: null }
+
+    return visualModelDecision
+  }
+
+  console.log(`Selected model cannot take image input (${getProviderLogLabel()}).`)
+
+  if (NON_INTERACTIVE) {
+    console.log('Skipping visual analysis.')
+    visualModelDecision = { skip: true, modelId: null }
+
+    return visualModelDecision
+  }
+
+  const answer = await ask('Switch to a model that can take images? (y/N): ')
+  if (answer !== 'y' && answer !== 'yes') {
+    console.log('Skipping visual analysis.')
+    visualModelDecision = { skip: true, modelId: null }
+
+    return visualModelDecision
+  }
+
+  const modelId = await promptVisionModelId()
+  if (!modelId) {
+    visualModelDecision = { skip: true, modelId: null }
+
+    return visualModelDecision
+  }
+
+  visualModelDecision = { skip: false, modelId }
+
+  return visualModelDecision
+}
+
+function applyVisualModel(modelId) {
+  if (!modelId) {
+    return () => {}
+  }
+  if (API_PROVIDER === 'openrouter') {
+    const previous = OPENROUTER_MODEL
+    OPENROUTER_MODEL = modelId
+
+    return () => {
+      OPENROUTER_MODEL = previous
+    }
+  }
+  if (API_PROVIDER === 'pollinations') {
+    const previous = POLLINATIONS_MODEL
+    POLLINATIONS_MODEL = modelId
+
+    return () => {
+      POLLINATIONS_MODEL = previous
+    }
+  }
+
+  return () => {}
+}
+
+async function extractVisualData(characterName, imageUrl) {
+  const decision = await prepareVisualModel()
+  if (decision.skip) {
+    return { skipped: true, data: null }
+  }
+
+  const restore = applyVisualModel(decision.modelId)
+  try {
+    const data = await extractData(characterName, null, imageUrl, 'visual')
+
+    return { skipped: false, data }
+  } finally {
+    restore()
+  }
+}
 
 // ANSI color codes for terminal output
 const ANSI_GREEN = '\x1b[32m'
@@ -440,32 +628,81 @@ async function fetchImageAsBase64(imageUrl) {
   }
 }
 
+// Drop one trailing path segment. "Character/Variant" becomes "Character".
+function dropTrailingWikiSegment(pageName) {
+  const slash = pageName.lastIndexOf('/')
+  if (slash <= 0) return null
+
+  return pageName.slice(0, slash)
+}
+
+function isMissingWikiPage(data) {
+  if (!data || data.error) return true
+  if (data.parse?.wikitext?.['*'] === undefined || data.parse?.wikitext?.['*'] === null) return true
+
+  return false
+}
+
+async function requestWikiPage(pageName) {
+  const url = `${WIKI_PROXY_URL}?page=${encodeURIComponent(pageName)}`
+  const response = await fetch(url)
+
+  return response.json()
+}
+
+// Create mode may retry a missing page once, one level above.
+async function fetchWikiPageContent(pageName, options = {}) {
+  const pages = [pageName]
+  if (options.retryParent) {
+    const parent = dropTrailingWikiSegment(pageName)
+    if (parent) pages.push(parent)
+  }
+
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i]
+    let data
+    try {
+      data = await requestWikiPage(page)
+    } catch (e) {
+      console.error(`  Error fetching wiki page ${page}:`, e.message)
+
+      return null
+    }
+
+    if (isMissingWikiPage(data)) {
+      const info = data?.error?.info || data?.error || 'missing'
+      if (i === 0 && pages.length > 1) {
+        console.warn(`  Wiki page not found: ${page} (${typeof info === 'string' ? info : 'missing'}). Retrying ${pages[1]}`)
+        continue
+      }
+      console.warn(`  Wiki page not found: ${page}`)
+
+      return null
+    }
+
+    const wikitext = data.parse.wikitext['*']
+    if (!wikitext) {
+      console.warn(`  No content found for ${page}`)
+
+      return null
+    }
+
+    if (i > 0) {
+      console.log(`  Using parent wiki page ${page}`)
+    }
+
+    return cleanWikiContent(wikitext)
+  }
+
+  return null
+}
+
 async function fetchWikiContent(characterName) {
   const wikiSearchName = getWikiPageName(characterName)
   const wikiName = wikiSearchName.replace(/ /g, '_')
   const pageName = wikiName + '/Story'
-  const url = `${WIKI_PROXY_URL}?page=${encodeURIComponent(pageName)}`
 
-  try {
-    const response = await fetch(url)
-    const data = await response.json()
-
-    if (data.error) {
-      console.warn(`  Wiki page not found for ${characterName}:`, data.error)
-      return null
-    }
-
-    const wikitext = data.parse?.wikitext?.['*']
-    if (!wikitext) {
-      console.warn(`  No content found for ${characterName}`)
-      return null
-    }
-
-    return cleanWikiContent(wikitext)
-  } catch (e) {
-    console.error(`  Error fetching wiki for ${characterName}:`, e.message)
-    return null
-  }
+  return fetchWikiPageContent(pageName, { retryParent: MODE === 'create' })
 }
 
 // Check if a field is empty (for skip logic)
@@ -663,7 +900,18 @@ async function extractDataOpenRouter(characterName, wikiContent, imageUrl = null
       }
     ],
     temperature: 0.3,
-    max_tokens: 4096
+    max_tokens: 16384,
+    reasoning: { effort: 'low' }
+  }
+
+  // Auto reads cost_tier from its plugin. Other model ids stay a plain model field.
+  if (OPENROUTER_MODEL === OPENROUTER_AUTO_MODEL) {
+    requestBody.plugins = [
+      {
+        id: 'auto-router',
+        cost_tier: OPENROUTER_COST_TIER
+      }
+    ]
   }
 
   try {
@@ -747,7 +995,8 @@ async function extractDataPollinations(characterName, wikiContent, imageUrl = nu
       }
     ],
     temperature: 0.3,
-    max_tokens: 4096
+    max_tokens: 16384,
+    reasoning_effort: 'low'
   }
 
   try {
@@ -1090,7 +1339,323 @@ async function selectNewCharacter() {
   }
 }
 
-// Prompt for update target: single character or all characters (update mode only)
+function parseCharacterNameList(value) {
+  if (!value) return []
+
+  return value.split(',').map((name) => name.trim()).filter(Boolean)
+}
+
+// Same character order the all-characters batch walks: base file, then variants.
+function loadBatchRoster() {
+  const entries = []
+
+  const addFile = (filePath, fileLabel) => {
+    try {
+      const data = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+      for (const name of Object.keys(data)) {
+        entries.push({ name, fileLabel })
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  addFile(PROFILES_BASE_PATH, 'characterProfiles.json')
+  addFile(PROFILES_VARIANTS_PATH, 'characterProfilesVariants.json')
+
+  return entries
+}
+
+function formatBatchChoice(entry, included) {
+  const mark = included.has(entry.name) ? 'x' : ' '
+
+  return `[${mark}] ${entry.name} (${entry.fileLabel})`
+}
+
+function markedNames(entries, included) {
+  const names = []
+  const seen = new Set()
+  entries.forEach((entry) => {
+    if (!included.has(entry.name) || seen.has(entry.name)) return
+    seen.add(entry.name)
+    names.push(entry.name)
+  })
+
+  return names
+}
+
+function fitPickerLine(text, columns) {
+  if (text.length <= columns) return text
+  if (columns <= 3) return text.slice(0, columns)
+
+  return `${text.slice(0, columns - 3)}...`
+}
+
+function pickerLayout(output) {
+  const screenRows = Math.max(output.rows || 24, 2)
+  const rows = screenRows - 1
+  const columns = Math.max(output.columns || 80, 20)
+  let header = 3
+  let footer = 3
+  while (header + footer >= rows && (header > 0 || footer > 0)) {
+    if (footer > 0) footer -= 1
+    else header -= 1
+  }
+  const listHeight = Math.max(1, rows - header - footer)
+
+  return { rows, columns, header, footer, listHeight }
+}
+
+function pickerWindow(length, cursor, height) {
+  const size = Math.max(1, Math.min(length, height))
+  let start = cursor - Math.floor((size - 1) / 2)
+  if (start < 0) start = 0
+  if (start + size > length) start = Math.max(0, length - size)
+
+  return { start, size }
+}
+
+function paintPickerLine(text, columns, selected, active) {
+  const width = Math.max(1, columns - 1)
+  const padded = fitPickerLine(text, width).padEnd(width, ' ')
+  const codes = []
+  if (selected) codes.push('1')
+  if (active) codes.push('7')
+  if (!codes.length) return padded
+
+  return `\x1b[${codes.join(';')}m${padded}\x1b[0m`
+}
+
+// Validates names against the batch roster and stores them in batch order.
+function assignSelectedCharacters(names) {
+  const roster = loadBatchRoster()
+  const known = new Map()
+  roster.forEach((entry) => {
+    if (!known.has(entry.name)) known.set(entry.name, entry.fileLabel)
+  })
+
+  const wanted = []
+  const seen = new Set()
+  names.forEach((name) => {
+    if (seen.has(name)) return
+    seen.add(name)
+    wanted.push(name)
+  })
+
+  const missing = wanted.filter((name) => !known.has(name))
+  if (missing.length === 1) {
+    console.error(`Error: "${missing[0]}" not found in either characterProfiles.json or characterProfilesVariants.json.`)
+    process.exit(1)
+  }
+  if (missing.length > 1) {
+    console.error(`Error: Not found in either characterProfiles.json or characterProfilesVariants.json: ${missing.join(', ')}`)
+    process.exit(1)
+  }
+  if (!wanted.length) {
+    console.error('Error: No characters selected.')
+    process.exit(1)
+  }
+
+  const ordered = []
+  const placed = new Set()
+  roster.forEach((entry) => {
+    if (!seen.has(entry.name) || placed.has(entry.name)) return
+    placed.add(entry.name)
+    ordered.push(entry)
+  })
+
+  UPDATE_SCOPE = 'selected'
+  UPDATE_SELECTED_NAMES = ordered.map((entry) => entry.name)
+
+  return ordered
+}
+
+function logSelectedUpdate(entries, lead) {
+  const countLabel = entries.length === 1 ? 'character' : 'characters'
+  console.log(`${lead} ${entries.length} selected ${countLabel}:`)
+  entries.forEach((entry) => {
+    console.log(`  "${entry.name}" (found in ${entry.fileLabel})`)
+  })
+  console.log('')
+}
+
+// Checklist for choice 3. Arrow keys move. Space toggles the highlighted name. Enter confirms.
+async function promptBatchSelection() {
+  const entries = loadBatchRoster()
+  if (!entries.length) {
+    console.error('Error: No characters found in either characterProfiles.json or characterProfilesVariants.json.')
+    process.exit(1)
+  }
+
+  const input = promptInput || process.stdin
+  const output = promptOutput || process.stdout
+  if (!input.isTTY || typeof input.setRawMode !== 'function' || !output.isTTY) {
+    console.error('Error: Selecting characters requires an interactive terminal.')
+    process.exit(1)
+  }
+
+  const included = new Set()
+  let cursor = 0
+  let restored = false
+
+  readline.emitKeypressEvents(input)
+  input.setRawMode(true)
+  input.resume()
+  output.write('\x1b[?1049h\x1b[?25l')
+
+  const names = await new Promise((resolve) => {
+    const detach = () => {
+      input.removeListener('keypress', onKey)
+      output.removeListener('resize', render)
+      process.removeListener('SIGINT', onCancel)
+      process.removeListener('SIGTERM', onCancel)
+      process.removeListener('exit', restore)
+    }
+
+    const restore = () => {
+      if (restored) return
+      restored = true
+      detach()
+      try {
+        if (input.isRaw) input.setRawMode(false)
+      } catch (e) {
+        // The terminal may already be closed.
+      }
+      try {
+        input.pause()
+      } catch (e) {
+        // ignore
+      }
+      try {
+        output.write('\x1b[?1049l\x1b[?25h')
+      } catch (e) {
+        // ignore
+      }
+    }
+
+    const render = () => {
+      const { rows, columns, header, footer, listHeight } = pickerLayout(output)
+      const { start, size } = pickerWindow(entries.length, cursor, listHeight)
+      const width = Math.max(1, columns - 1)
+      const headerLines = [
+        'Select characters to include in the batch.',
+        'Up and down move. Space toggles the highlighted name. Enter confirms.',
+        'PgUp and PgDn page. Home and End jump.'
+      ].slice(0, header).map((line) => fitPickerLine(line, width))
+      const lines = headerLines.slice()
+      for (let index = start; index < start + size && index < entries.length; index++) {
+        const entry = entries[index]
+        const active = index === cursor
+        const pointer = active ? '>' : ' '
+        lines.push(paintPickerLine(`${pointer} ${formatBatchChoice(entry, included)}`, columns, included.has(entry.name), active))
+      }
+      const chosen = markedNames(entries, included)
+      const selectedLine = chosen.length
+        ? `Selected: ${chosen.length} - ${chosen.join(', ')}`
+        : 'Selected: 0'
+      const rangeLine = entries.length > size
+        ? `Showing ${start + 1}-${Math.min(start + size, entries.length)} of ${entries.length}`
+        : `Showing all ${entries.length}`
+      const footerLines = [
+        rangeLine,
+        selectedLine,
+        'Enter runs the marked names. Ctrl+C cancels.'
+      ].slice(0, footer).map((line) => fitPickerLine(line, width))
+      lines.push(...footerLines)
+      readline.cursorTo(output, 0, 0)
+      readline.clearScreenDown(output)
+      output.write(lines.slice(0, rows).join('\n'))
+    }
+
+    const moveCursor = (next) => {
+      if (next < 0) cursor = 0
+      else if (next >= entries.length) cursor = entries.length - 1
+      else cursor = next
+      render()
+    }
+
+    const onKey = (str, key) => {
+      if (restored || !key) return
+
+      if (key.ctrl && key.name === 'c') {
+        onCancel()
+
+        return
+      }
+
+      if (key.name === 'up') {
+        moveCursor(cursor - 1)
+
+        return
+      }
+
+      if (key.name === 'down') {
+        moveCursor(cursor + 1)
+
+        return
+      }
+
+      if (key.name === 'pageup') {
+        moveCursor(cursor - pickerLayout(output).listHeight)
+
+        return
+      }
+
+      if (key.name === 'pagedown') {
+        moveCursor(cursor + pickerLayout(output).listHeight)
+
+        return
+      }
+
+      if (key.name === 'home') {
+        moveCursor(0)
+
+        return
+      }
+
+      if (key.name === 'end') {
+        moveCursor(entries.length - 1)
+
+        return
+      }
+
+      if (key.name === 'space' || str === ' ' || key.sequence === ' ') {
+        const name = entries[cursor].name
+        if (included.has(name)) {
+          included.delete(name)
+        } else {
+          included.add(name)
+        }
+        render()
+
+        return
+      }
+
+      if (key.name === 'return' || key.name === 'enter') {
+        restore()
+        resolve(markedNames(entries, included))
+      }
+    }
+
+    const onCancel = () => {
+      restore()
+      console.error('\nSelection cancelled.')
+      process.exit(1)
+    }
+
+    process.once('SIGINT', onCancel)
+    process.once('SIGTERM', onCancel)
+    process.once('exit', restore)
+    input.on('keypress', onKey)
+    output.on('resize', render)
+    render()
+  })
+
+  const ordered = assignSelectedCharacters(names)
+  logSelectedUpdate(ordered, '\nWill update backstories for')
+}
+
+// Prompt for update target: single character, all characters, or a selection (update mode only)
 async function selectUpdateTarget() {
   if (CLI_UPDATE_SCOPE) {
     if (CLI_UPDATE_SCOPE === 'single') {
@@ -1121,8 +1686,17 @@ async function selectUpdateTarget() {
       UPDATE_SCOPE = 'all'
       console.log('Updating backstories for all characters in both JSON files\n')
       return
+    } else if (CLI_UPDATE_SCOPE === 'selected') {
+      const names = parseCharacterNameList(CLI_CHAR_NAMES)
+      if (!names.length) {
+        console.error('Error: --char-names is required when --update-scope is "selected"')
+        process.exit(1)
+      }
+      const ordered = assignSelectedCharacters(names)
+      logSelectedUpdate(ordered, 'Updating backstories for')
+      return
     } else {
-      console.error(`Error: Invalid --update-scope "${CLI_UPDATE_SCOPE}". Must be "single" or "all".`)
+      console.error(`Error: Invalid --update-scope "${CLI_UPDATE_SCOPE}". Must be "single", "selected", or "all".`)
       process.exit(1)
     }
   }
@@ -1141,12 +1715,19 @@ async function selectUpdateTarget() {
   console.log('How would you like to update backstories?')
   console.log('1) Update a single character (type exact name)')
   console.log('2) Update all characters in both JSON files')
+  console.log('3) Select characters to include in the batch')
 
   const scopeChoice = await new Promise((resolve) => {
-    rl.question('\nEnter choice (1 or 2): ', (input) => {
+    rl.question('\nEnter choice (1, 2, or 3): ', (input) => {
       resolve(input.trim())
     })
   })
+
+  if (scopeChoice === '3') {
+    rl.close()
+    await promptBatchSelection()
+    return
+  }
 
   if (scopeChoice === '1') {
     UPDATE_SCOPE = 'single'
@@ -1246,6 +1827,98 @@ async function selectPollinationsModel() {
   console.log(`Selected Pollinations model: ${POLLINATIONS_MODEL}\n`)
 }
 
+// Menu choice or typed id. Chat requests read OPENROUTER_MODEL.
+async function promptOpenRouterModelChoice() {
+  console.log('\nWhich OpenRouter model would you like to use?')
+  OPENROUTER_MODELS.forEach((id, index) => {
+    const name = id === OPENROUTER_AUTO_MODEL ? `Auto (${id})` : id
+    const label = index === 0 ? `${name} (current default)` : name
+    console.log(`${index + 1}) ${label}`)
+  })
+  const customIndex = OPENROUTER_MODELS.length + 1
+  console.log(`${customIndex}) Type a custom model id`)
+
+  const answer = await ask(`\nEnter choice (1-${customIndex}): `)
+
+  if (answer === String(customIndex)) {
+    const customId = await ask('Enter OpenRouter model id: ')
+    if (!customId) {
+      console.error('Error: No OpenRouter model id provided.')
+      process.exit(1)
+    }
+    OPENROUTER_MODEL = customId
+  } else {
+    const picked = parseInt(answer, 10)
+    OPENROUTER_MODEL = OPENROUTER_MODELS[picked - 1] || OPENROUTER_MODELS[0]
+  }
+
+  console.log(`Selected OpenRouter model: ${OPENROUTER_MODEL}\n`)
+}
+
+// Numbered menu. Default is medium. Also accepts the tier names.
+async function promptOpenRouterCostTier() {
+  console.log('\nWhich Auto router cost_tier would you like to use?')
+  console.log('1) low')
+  console.log('2) medium (default)')
+  console.log('3) high')
+
+  const answer = (await ask('\nEnter choice (1, 2, or 3): ')).toLowerCase()
+  if (answer === '1' || answer === 'low') {
+    OPENROUTER_COST_TIER = 'low'
+  } else if (answer === '3' || answer === 'high') {
+    OPENROUTER_COST_TIER = 'high'
+  } else {
+    OPENROUTER_COST_TIER = 'medium'
+  }
+
+  console.log(`Selected OpenRouter cost_tier: ${OPENROUTER_COST_TIER}\n`)
+}
+
+// Flag, non-interactive default, or prompt. Sent only for the Auto router.
+async function selectOpenRouterCostTier() {
+  if (CLI_COST_TIER) {
+    const tier = CLI_COST_TIER.trim()
+    if (!OPENROUTER_COST_TIERS.includes(tier)) {
+      console.error(`Error: Invalid --cost-tier "${CLI_COST_TIER}". Must be: ${OPENROUTER_COST_TIERS.join(', ')}`)
+      process.exit(1)
+    }
+    OPENROUTER_COST_TIER = tier
+  }
+
+  if (OPENROUTER_MODEL !== OPENROUTER_AUTO_MODEL) {
+    return
+  }
+
+  if (!CLI_COST_TIER && !NON_INTERACTIVE) {
+    await promptOpenRouterCostTier()
+
+    return
+  }
+
+  const note = CLI_COST_TIER ? '' : ' (default for non-interactive)'
+  console.log(`Selected OpenRouter cost_tier: ${OPENROUTER_COST_TIER}${note}\n`)
+}
+
+// Select OpenRouter model
+async function selectOpenRouterModel() {
+  OPENROUTER_MODEL_SELECTED = true
+  if (CLI_OPENROUTER_MODEL) {
+    const modelId = CLI_OPENROUTER_MODEL.trim()
+    if (!modelId) {
+      console.error('Error: --openrouter-model requires a model id')
+      process.exit(1)
+    }
+    OPENROUTER_MODEL = modelId
+    console.log(`Selected OpenRouter model: ${OPENROUTER_MODEL}\n`)
+  } else if (NON_INTERACTIVE) {
+    console.log(`Selected OpenRouter model: ${OPENROUTER_MODEL} (default for non-interactive)\n`)
+  } else {
+    await promptOpenRouterModelChoice()
+  }
+
+  await selectOpenRouterCostTier()
+}
+
 // Select API provider
 async function selectProvider() {
   const availableProviders = []
@@ -1261,7 +1934,7 @@ async function selectProvider() {
   if (OPENROUTER_API_KEY) {
     availableProviders.push({
       key: 'openrouter',
-      label: 'OpenRouter (x-ai/grok-4.1-fast)',
+      label: `OpenRouter (${OPENROUTER_MODEL})`,
       envVar: 'OPENROUTER_API_KEY'
     })
   }
@@ -1285,6 +1958,9 @@ async function selectProvider() {
     }
     API_PROVIDER = CLI_PROVIDER
     console.log(`Using ${getProviderDisplayName()} API (--provider flag)`)
+    if (API_PROVIDER === 'openrouter' && !OPENROUTER_MODEL_SELECTED) {
+      await selectOpenRouterModel()
+    }
     if (API_PROVIDER === 'pollinations') {
       await selectPollinationsModel()
     }
@@ -1296,6 +1972,10 @@ async function selectProvider() {
     const selectedProvider = availableProviders[0]
     API_PROVIDER = selectedProvider.key
     console.log(`Using ${getProviderDisplayName()} API (only ${selectedProvider.envVar} found)`)
+
+    if (API_PROVIDER === 'openrouter' && !OPENROUTER_MODEL_SELECTED) {
+      await selectOpenRouterModel()
+    }
 
     if (API_PROVIDER === 'pollinations') {
       await selectPollinationsModel()
@@ -1337,6 +2017,11 @@ async function selectProvider() {
   if (API_PROVIDER === 'pollinations') {
     console.log('Selected: Pollinations')
     await selectPollinationsModel()
+  } else if (API_PROVIDER === 'openrouter') {
+    console.log(`Selected: ${getProviderDisplayName()}`)
+    if (!OPENROUTER_MODEL_SELECTED) {
+      await selectOpenRouterModel()
+    }
   } else {
     console.log(`Selected: ${getProviderDisplayName()}\n`)
   }
@@ -1474,21 +2159,28 @@ async function createNewEntry() {
   }
 
   // --- Visual pass (appearance, defaultSkin, defaultWeapon) ---
-  console.log('  Fetching image URL...')
-  const imageUrl = await fetchImageUrl(charName)
-
   let visualData = null
-  if (!imageUrl) {
-    console.log('  ✗ No image URL found. Visual fields will be empty.')
+  const visualDecision = await prepareVisualModel()
+  if (visualDecision.skip) {
+    console.log('  Visual fields will be empty.')
   } else {
-    console.log(`  Image URL: ${imageUrl}`)
-    console.log(`  Extracting appearance, defaultSkin, defaultWeapon with ${getProviderLogLabel()}...`)
-    visualData = await extractData(charName, null, imageUrl, 'visual')
-    if (visualData) {
-      const fields = Object.keys(visualData).join(', ')
-      console.log(`  ✓ Visual data extracted (${fields})`)
+    console.log('  Fetching image URL...')
+    const imageUrl = await fetchImageUrl(charName)
+
+    if (!imageUrl) {
+      console.log('  ✗ No image URL found. Visual fields will be empty.')
     } else {
-      console.log('  ✗ Visual extraction failed. Visual fields will be empty.')
+      const visualLabel = visualDecision.modelId ? `${getProviderDisplayName()} (${visualDecision.modelId})` : getProviderLogLabel()
+      console.log(`  Image URL: ${imageUrl}`)
+      console.log(`  Extracting appearance, defaultSkin, defaultWeapon with ${visualLabel}...`)
+      const visualResult = await extractVisualData(charName, imageUrl)
+      visualData = visualResult.data
+      if (visualData) {
+        const fields = Object.keys(visualData).join(', ')
+        console.log(`  ✓ Visual data extracted (${fields})`)
+      } else {
+        console.log('  ✗ Visual extraction failed. Visual fields will be empty.')
+      }
     }
   }
 
@@ -1503,14 +2195,14 @@ async function createNewEntry() {
     relationships: textData?.relationships || {}
   }
 
-  // Preserve any existing non-extracted fields (e.g. id, color) if overwriting
-  if (charName in profiles) {
-    const existing = profiles[charName]
-    if (existing.id) newProfile.id = existing.id
-    if (existing.color) newProfile.color = existing.color
+  const attached = sortAndAttachProfileEntry(profiles, charName, newProfile, await loadProfileIdentitySources(filePath, !(charName in profiles)))
+  profiles = attached.profiles
+  if (attached.omittedId) {
+    console.warn(`  No id match for "${attached.omittedId}". id omitted.`)
   }
-
-  profiles[charName] = newProfile
+  if (attached.omittedColor) {
+    console.warn(`  No color match for "${attached.omittedColor}". color omitted.`)
+  }
 
   // Save
   fs.writeFileSync(filePath, JSON.stringify(profiles, null, 2))
@@ -1518,7 +2210,7 @@ async function createNewEntry() {
   console.log('')
   console.log('='.repeat(60))
   console.log(`Created: ${charName}`)
-  Object.entries(newProfile).forEach(([k, v]) => {
+  Object.entries(profiles[charName]).forEach(([k, v]) => {
     const display = typeof v === 'object' ? JSON.stringify(v) : v
     console.log(`  ${k}: ${display ? display.substring(0, 80) : '(empty)'}${display && display.length > 80 ? '...' : ''}`)
   })
@@ -1576,8 +2268,17 @@ async function processProfilesFile(filePath, fileLabel) {
 
     let wikiContent = null
     let imageUrl = null
+    let visualDecision = null
 
     if (MODE === 'visual') {
+      visualDecision = await prepareVisualModel()
+      if (visualDecision.skip) {
+        console.log('  Skipping visual analysis')
+        skippedCount++
+        console.log('')
+        continue
+      }
+
       // Visual mode: fetch direct image URL from wiki API
       console.log('  Fetching image URL...')
       imageUrl = await fetchImageUrl(charName)
@@ -1612,8 +2313,16 @@ async function processProfilesFile(filePath, fileLabel) {
     } else {
       extractFields = 'personality, speech_style, backstory, relationships'
     }
-    console.log(`  Extracting ${extractFields} with ${getProviderLogLabel()}...`)
-    const data = await extractData(charName, wikiContent, imageUrl)
+    let data
+    if (MODE === 'visual') {
+      const visualLabel = visualDecision.modelId ? `${getProviderDisplayName()} (${visualDecision.modelId})` : getProviderLogLabel()
+      console.log(`  Extracting ${extractFields} with ${visualLabel}...`)
+      const visualResult = await extractVisualData(charName, imageUrl)
+      data = visualResult.data
+    } else {
+      console.log(`  Extracting ${extractFields} with ${getProviderLogLabel()}...`)
+      data = await extractData(charName, wikiContent, imageUrl)
+    }
 
     if (data && applyData(profile, data)) {
       const updatedFields = []
@@ -1777,6 +2486,15 @@ async function processCommanderRelationships() {
   return totalStats
 }
 
+// Keep the all-characters batch, dropping anyone the operator left out.
+function filterSelectedBatch(characters) {
+  if (UPDATE_SCOPE !== 'selected') return characters
+
+  const selected = new Set(UPDATE_SELECTED_NAMES || [])
+
+  return characters.filter((name) => selected.has(name))
+}
+
 async function processBackstoryUpdates() {
   const filesToProcess = []
 
@@ -1800,7 +2518,7 @@ async function processBackstoryUpdates() {
       // ignore
     }
   } else {
-    // All characters: process both files
+    // All characters: process both files. Selected scope filters this set below.
     filesToProcess.push({ path: PROFILES_BASE_PATH, label: 'Base Characters', nameMode: 'base', characters: null })
     filesToProcess.push({ path: PROFILES_VARIANTS_PATH, label: 'Variant Characters', nameMode: 'variants', characters: null })
   }
@@ -1808,24 +2526,29 @@ async function processBackstoryUpdates() {
   let totalStats = { successCount: 0, failCount: 0, skippedCount: 0, unchangedCount: 0, generatedCount: 0, total: 0 }
 
   for (const fileInfo of filesToProcess) {
-    console.log(`\nProcessing ${fileInfo.label}...`)
-    console.log('-'.repeat(60))
-
     let profiles
     try {
       const data = fs.readFileSync(fileInfo.path, 'utf8')
       profiles = JSON.parse(data)
     } catch (e) {
+      console.log(`\nProcessing ${fileInfo.label}...`)
+      console.log('-'.repeat(60))
       console.error(`Error loading ${fileInfo.label}:`, e.message)
       continue
     }
 
     const allCharacters = fileInfo.characters || Object.keys(profiles)
-    const { characters, total } = applyShard(allCharacters)
+    const batchCharacters = filterSelectedBatch(allCharacters)
+    if (UPDATE_SCOPE === 'selected' && batchCharacters.length === 0) continue
+
+    console.log(`\nProcessing ${fileInfo.label}...`)
+    console.log('-'.repeat(60))
+
+    const { characters, total } = applyShard(batchCharacters)
     totalStats.total += total
 
     if (CLI_SHARD) {
-      console.log(`Found ${allCharacters.length} characters total, processing ${total} in this shard`)
+      console.log(`Found ${batchCharacters.length} characters total, processing ${total} in this shard`)
     } else {
       console.log(`Found ${total} characters to process`)
     }
@@ -2004,6 +2727,11 @@ async function processBackstoryUpdates() {
 }
 
 async function main() {
+  // If an OpenRouter key is present, ask for the model right away
+  if (OPENROUTER_API_KEY) {
+    await selectOpenRouterModel()
+  }
+
   await selectMode()
 
   // Create mode: gather character name and target file before selecting provider
@@ -2032,7 +2760,14 @@ async function main() {
   } else if (MODE === 'commander') {
     modeLabel = 'Fill Missing Commander Relationships'
   } else if (MODE === 'update') {
-    modeLabel = UPDATE_SCOPE === 'single' ? `Update Backstory: ${UPDATE_CHAR_NAME}` : 'Update Characters\' Backstories'
+    if (UPDATE_SCOPE === 'single') {
+      modeLabel = `Update Backstory: ${UPDATE_CHAR_NAME}`
+    } else if (UPDATE_SCOPE === 'selected') {
+      const count = UPDATE_SELECTED_NAMES ? UPDATE_SELECTED_NAMES.length : 0
+      modeLabel = `Update Characters' Backstories (${count} selected)`
+    } else {
+      modeLabel = 'Update Characters\' Backstories'
+    }
   } else {
     modeLabel = 'Variant Characters'
   }
@@ -2140,6 +2875,7 @@ function emitJsonResult() {
     status: 'ok',
     mode: MODE || CLI_MODE,
     provider: API_PROVIDER,
+    openrouterModel: API_PROVIDER === 'openrouter' ? OPENROUTER_MODEL : null,
     pollinationsModel: POLLINATIONS_MODEL || null,
     shard: CLI_SHARD ? { index: CLI_SHARD.index + 1, total: CLI_SHARD.total } : null,
     stats: FINAL_STATS || {}
@@ -2147,14 +2883,255 @@ function emitJsonResult() {
   console.log(`\n__JSON_RESULT__\n${JSON.stringify(result)}`)
 }
 
-main()
-  .then(() => {
-    emitJsonResult()
-  })
-  .catch((e) => {
-    console.error('Fatal error:', e)
-    if (CLI_JSON_OUTPUT) {
-      console.log(`\n__JSON_RESULT__\n${JSON.stringify({ status: 'error', error: e.message })}`)
+function normalizeCharacterName(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s*:\s*/g, ': ')
+    .replace(/\s+/g, ' ')
+}
+
+function characterNameForms(name) {
+  const exact = normalizeCharacterName(name)
+  const spaced = exact.replace(/:\s/g, ' ').replace(/\s+/g, ' ')
+
+  return { exact, spaced }
+}
+
+function rowsNamed(name, rows, readName) {
+  const { exact, spaced } = characterNameForms(name)
+  const named = []
+
+  for (const row of rows) {
+    const value = readName(row)
+    if (typeof value !== 'string' || !value) continue
+    named.push({ row, form: characterNameForms(value) })
+  }
+
+  const exactHits = named.filter((item) => item.form.exact === exact)
+  if (exactHits.length) return exactHits.map((item) => item.row)
+  if (spaced === exact) return []
+
+  return named.filter((item) => item.form.exact === spaced || item.form.spaced === spaced).map((item) => item.row)
+}
+
+function readStoredIds(name, bags) {
+  const { exact } = characterNameForms(name)
+  const requested = String(name)
+  let exactKeyId = null
+  const normalizedIds = []
+
+  for (const bag of bags) {
+    if (!bag || typeof bag !== 'object' || Array.isArray(bag)) continue
+    for (const key of Object.keys(bag)) {
+      const record = bag[key]
+      const id = record && record.id
+      if (typeof id !== 'string' || !id) continue
+      if (key === requested) exactKeyId = id
+      else if (characterNameForms(key).exact === exact) normalizedIds.push(id)
     }
-    process.exit(1)
-  })
+  }
+
+  if (exactKeyId) return [exactKeyId]
+
+  return [...new Set(normalizedIds)]
+}
+
+function chooseIdPool(matches, sources) {
+  const overrides = new Set((sources.skinOverrideIds || []).map(String))
+  const filtered = new Set((sources.filteredIds || []).map(String))
+  let pool = matches.filter((row) => typeof row.id === 'string' && row.id && !overrides.has(row.id))
+  const canonical = pool.filter((row) => !row.id.includes('_'))
+  if (canonical.length) pool = canonical
+  const open = pool.filter((row) => !filtered.has(row.id))
+  if (open.length) pool = open
+
+  return pool
+}
+
+function resolveCharacterId(name, sources, profiles) {
+  const l2d = Array.isArray(sources.l2d) ? sources.l2d : []
+  const matches = rowsNamed(name, l2d, (row) => row && row.name)
+  const storedIds = readStoredIds(name, [profiles, sources.existingProfiles])
+
+  if (matches.length === 1 && typeof matches[0].id === 'string' && matches[0].id) {
+    return matches[0].id
+  }
+
+  if (matches.length > 1) {
+    const pool = chooseIdPool(matches, sources)
+    const storedInPool = storedIds.find((id) => pool.some((row) => row.id === id))
+    if (storedInPool) return storedInPool
+    if (pool.length) {
+      const sorted = [...pool].sort((a, b) => a.id.localeCompare(b.id, 'en'))
+
+      return sorted[0].id
+    }
+  }
+
+  if (storedIds.length === 1) return storedIds[0]
+  if (storedIds.length > 1) {
+    const sorted = [...storedIds].sort((a, b) => a.localeCompare(b, 'en'))
+
+    return sorted[0]
+  }
+  if (characterNameForms(name).exact === 'commander') return 'commander'
+
+  return null
+}
+
+function resolveCharacterColor(name, colors) {
+  if (!colors || typeof colors !== 'object' || Array.isArray(colors)) return null
+  const entries = Object.keys(colors).map((key) => ({ name: key, color: colors[key] }))
+  const hits = rowsNamed(name, entries, (row) => row.name).filter((row) => typeof row.color === 'string' && row.color)
+  if (!hits.length) return null
+  const exactKey = hits.find((row) => row.name === String(name))
+  if (exactKey) return exactKey.color
+
+  return hits[0].color
+}
+
+function sortProfileKeys(profiles) {
+  const sorted = {}
+  const keys = Object.keys(profiles).sort((a, b) => a.localeCompare(b, 'en'))
+  for (const key of keys) {
+    sorted[key] = profiles[key]
+  }
+
+  return sorted
+}
+
+function sortAndAttachProfileEntry(profiles, charName, entry, sources = {}) {
+  const isNew = !Object.prototype.hasOwnProperty.call(profiles, charName)
+  const record = entry && typeof entry === 'object' ? { ...entry } : {}
+  let omittedId = null
+  let omittedColor = null
+
+  if (isNew) {
+    const id = resolveCharacterId(charName, sources, profiles)
+    if (typeof id === 'string' && id) {
+      record.id = id
+    } else {
+      omittedId = charName
+    }
+
+    const color = resolveCharacterColor(charName, sources.colors)
+    if (typeof color === 'string' && color) {
+      record.color = color
+    } else {
+      omittedColor = charName
+    }
+  } else {
+    const existing = profiles[charName]
+    if (existing && typeof existing === 'object') {
+      if (record.id === undefined && existing.id) record.id = existing.id
+      if (record.color === undefined && existing.color) record.color = existing.color
+    }
+  }
+
+  const merged = { ...profiles, [charName]: record }
+
+  return {
+    profiles: isNew ? sortProfileKeys(merged) : merged,
+    omittedId,
+    omittedColor
+  }
+}
+
+async function fetchCharacterColors() {
+  const response = await fetch(COLORS_URL)
+  if (!response.ok) {
+    throw new Error(`colors request failed: ${response.status}`)
+  }
+  const data = await response.json()
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('colors payload was not an object')
+  }
+
+  return data
+}
+
+async function loadProfileIdentitySources(filePath, isNew) {
+  const otherPath = filePath === PROFILES_BASE_PATH ? PROFILES_VARIANTS_PATH : PROFILES_BASE_PATH
+  let existingProfiles = {}
+  let colors = {}
+  let l2d = []
+  let filteredIds = []
+  let skinOverrideIds = []
+
+  try {
+    const other = JSON.parse(fs.readFileSync(otherPath, 'utf8'))
+    if (other && typeof other === 'object' && !Array.isArray(other)) existingProfiles = other
+  } catch (e) {
+    existingProfiles = {}
+  }
+
+  if (isNew) {
+    try {
+      colors = await fetchCharacterColors()
+    } catch (e) {
+      console.warn(`  Color list unavailable (${e.message}).`)
+    }
+  }
+
+  try {
+    const l2dData = JSON.parse(fs.readFileSync(L2D_PATH, 'utf8'))
+    if (Array.isArray(l2dData)) l2d = l2dData
+    const filtered = JSON.parse(fs.readFileSync(FILTERED_IDS_PATH, 'utf8'))
+    if (Array.isArray(filtered.filteredIds)) filteredIds = filtered.filteredIds
+    const overrides = JSON.parse(fs.readFileSync(SKIN_OVERRIDES_PATH, 'utf8'))
+    if (overrides.overrides && typeof overrides.overrides === 'object') {
+      skinOverrideIds = Object.keys(overrides.overrides)
+    }
+  } catch (e) {
+    console.warn(`  Character id sources unavailable (${e.message}).`)
+  }
+
+  return { l2d, colors, existingProfiles, filteredIds, skinOverrideIds }
+}
+
+if (isDirectRun) {
+  main()
+    .then(() => {
+      emitJsonResult()
+    })
+    .catch((e) => {
+      console.error('Fatal error:', e)
+      if (CLI_JSON_OUTPUT) {
+        console.log(`\n__JSON_RESULT__\n${JSON.stringify({ status: 'error', error: e.message })}`)
+      }
+      process.exit(1)
+    })
+}
+
+module.exports = {
+  dropTrailingWikiSegment,
+  fetchWikiPageContent,
+  fetchWikiContent,
+  prepareVisualModel,
+  extractVisualData,
+  extractData,
+  promptOpenRouterModelChoice,
+  getModelCapability,
+  getOpenRouterModel: () => OPENROUTER_MODEL,
+  setMode: (mode) => {
+    MODE = mode
+  },
+  setApiProvider: (provider) => {
+    API_PROVIDER = provider
+  },
+  setOpenRouterModel: (modelId) => {
+    OPENROUTER_MODEL = modelId
+  },
+  setNonInteractive: (value) => {
+    NON_INTERACTIVE = value
+  },
+  setPromptIO: (input, output) => {
+    promptInput = input
+    promptOutput = output
+  },
+  resetVisualModelDecision: () => {
+    visualModelDecision = null
+  },
+  sortAndAttachProfileEntry
+}

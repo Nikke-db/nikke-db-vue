@@ -1,40 +1,3 @@
-import { logDebug } from '@/utils/chatUtils'
-
-export interface ProviderCallFunctions {
-  callGemini: (messages: any[], enableWebSearch: boolean) => Promise<string>
-  callOpenRouter: (messages: any[], searchUrl?: string, enableWebSearch?: boolean) => Promise<string>
-  callPollinations: (messages: any[], enableWebSearch: boolean) => Promise<string>
-  callOpenCodeGo: (messages: any[]) => Promise<string>
-  callLocal: (messages: any[]) => Promise<string>
-}
-
-export async function dispatchToProvider(
-  provider: string,
-  messages: any[],
-  enableWebSearch: boolean,
-  calls: ProviderCallFunctions
-): Promise<string> {
-  switch (provider) {
-    case 'gemini':
-      logDebug('Sending to Gemini:', messages)
-      return await calls.callGemini(messages, enableWebSearch)
-    case 'opencode-go':
-      logDebug('Sending to OpenCode Go:', messages)
-      return await calls.callOpenCodeGo(messages)
-    case 'openrouter':
-      logDebug('Sending to OpenRouter:', messages)
-      return await calls.callOpenRouter(messages, undefined, enableWebSearch)
-    case 'pollinations':
-      logDebug('Sending to Pollinations:', messages)
-      return await calls.callPollinations(messages, enableWebSearch)
-    case 'local':
-      logDebug('Sending to Local:', messages)
-      return await calls.callLocal(messages)
-    default:
-      throw new Error('Unknown API provider')
-  }
-}
-
 export function buildFirstTurnHonorificsReminder(
   isFirstTurn: boolean,
   isCustomPlayerCharacterActive: boolean,
@@ -73,6 +36,53 @@ export function injectFirstTurnReminder(messages: any[], reminder: string): any[
       break
     }
   }
+
+  return result
+}
+
+const TURN_CONTEXT_HEADER = '[SCENE CONTEXT FOR THIS TURN — provided by the system, not written by the player]\n'
+const STORY_SUMMARY_HEADER = '[PREVIOUS STORY SUMMARY - provided by the system, not written by the player]\n'
+const STORY_SUMMARY_END = '\n[END OF SUMMARY]'
+
+export function attachTurnContext<T extends { role: string; content: string }>(messages: readonly T[], context: string): T[] {
+  if (!context) {
+
+    return messages.slice()
+  }
+
+  const block = `${TURN_CONTEXT_HEADER}${context}`
+  const result = messages.map((message) => ({ ...message }))
+  const last = result[result.length - 1]
+  if (last && last.role === 'user') {
+    result[result.length - 1] = { ...last, content: `${last.content}\n\n${block}` }
+
+    return result
+  }
+
+  result.push({ role: 'user', content: block } as T)
+
+  return result
+}
+
+export function attachStorySummary<T extends { role: string; content: string }>(messages: readonly T[], summary: string): T[] {
+  if (!summary) {
+
+    return messages.slice()
+  }
+
+  const block = `${STORY_SUMMARY_HEADER}${summary}${STORY_SUMMARY_END}`
+  const result = messages.map((message) => ({ ...message }))
+  const firstSpoken = result.findIndex((message) => message.role !== 'system')
+  const target = firstSpoken === -1 ? undefined : result[firstSpoken]
+
+  if (target && target.role === 'user') {
+    result[firstSpoken] = { ...target, content: `${block}\n\n${target.content}` }
+
+    return result
+  }
+
+  const insertAt = firstSpoken === -1 ? result.length : firstSpoken
+  result.splice(insertAt, 0, { role: 'user', content: block } as T)
 
   return result
 }
