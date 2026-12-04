@@ -28,7 +28,6 @@ coverage
 *.sw?
 
 # Local stuff
-AGENTS.md
 ROADMAP.md
 SPEC.md
 TASKS.md
