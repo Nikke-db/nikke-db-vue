@@ -14,7 +14,7 @@
       <n-divider />
 
       <n-alert type="info">
-        Sorry for being late. November is really tiresome at work and that virus in level's infinite launcher really did not make me want to boot the game on patch days.
+        You know the drill for galleries.
       </n-alert>
 
       <n-divider />

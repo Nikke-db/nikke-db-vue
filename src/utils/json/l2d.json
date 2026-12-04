@@ -447,6 +447,17 @@
     "fr": "Poli Police de la bonne humeur"
   },
   {
+    "id": "c030_03",
+    "name": "Poli Hidden Badge",
+    "ko": "폴리 히든 배지",
+    "jp": "ポリ ヒドゥン・バッジ",
+    "tw": "波莉 錦衣藏徽",
+    "cn": "波莉 锦衣藏徽",
+    "de": "Poli Verborgenes Abzeichen",
+    "th": "โพลี่ ตราลับตำรวจ",
+    "fr": "Poli Badge caché"
+  },
+  {
     "name": "Miranda",
     "id": "c032",
     "ko": "미란다",
@@ -478,6 +489,17 @@
     "de": "Quiry",
     "th": "คิริ",
     "fr": "Quiry"
+  },
+  {
+    "id": "c034",
+    "name": "Quiry: Blind Rudolph",
+    "ko": "키리 : 블라인드 루돌프",
+    "jp": "キリ：ブラインドルドルフ",
+    "tw": "基里：眼花魯道夫",
+    "cn": "基里：眼花驯鹿",
+    "de": "Quiry: Blinder Rudolf",
+    "th": "คิริ: บลายนด์รูดอล์ฟ",
+    "fr": "Quiry : Rudolphe aveugle"
   },
   {
     "name": "D",
@@ -2347,6 +2369,17 @@
     "fr": "Rosanna Mme Dangereuse"
   },
   {
+    "id": "c280_02",
+    "name": "Rosanna Veiled Peony",
+    "ko": "로산나 베일드 피오니",
+    "jp": "ロザンナ ヴェイルド・ピオニー",
+    "tw": "羅珊娜 紗隱牡丹",
+    "cn": "罗珊娜 纱隐牡丹",
+    "de": "Rosanna Verschleierte Päonie",
+    "th": "โรซานน่า โบตั๋นอันธการ",
+    "fr": "Rosanna Pivoine voilée"
+  },
+  {
     "name": "Moran",
     "id": "c281",
     "ko": "목단",
@@ -2866,6 +2899,17 @@
     "de": "Anchor: Unschuldige Maid",
     "th": "แองเคอร์: เมดใสซื่อ",
     "fr": "Ancre : Soubrette candide"
+  },
+  {
+    "id": "c355_01",
+    "name": "Anchor: Innocent Maid Squishy Muffler",
+    "ko": "앵커 : 이노센트 메이드 스퀴시 머플러",
+    "jp": "アンカー：イノセントメイド スクイシーマフラー",
+    "tw": "安克：天真的女僕 毛絨兔兔",
+    "cn": "安克：天真的女仆 毛绒兔兔",
+    "de": "Anchor: Unschuldige Maid Flauschiger Schal",
+    "th": "แองเคอร์: เมดใสซื่อ ผ้าพันคออุ่นนุ่ม",
+    "fr": "Ancre : Soubrette candide Silencieux mou"
   },
   {
     "name": "Kilo",
@@ -3698,6 +3742,17 @@
     "de": "Kross Naschexpertin",
     "th": "ครัสต์ เชฟของหวาน",
     "fr": "Crust Cheffe farceuse"
+  },
+  {
+    "id": "c522",
+    "name": "Bready: Santa Stollen",
+    "ko": "브래디 : 산타 슈톨렌",
+    "jp": "ブレッディ：サンタシュトーレン",
+    "tw": "布蕾德：聖誕蛋糕",
+    "cn": "布蕾德：圣诞蛋糕",
+    "de": "Knusprig: Weihnachtsmann-Stollen",
+    "th": "เบรดี้: ซานต้าชต็อลเลิน",
+    "fr": "Bready : Stollen de Noël"
   },
   {
     "name": "Sky",
@@ -5131,6 +5186,14 @@
     "id": "c9042"
   },
   {
+    "name": "HIDDEN NPC: TBA",
+    "id": "c9043"
+  },
+  {
+    "name": "HIDDEN NPC: TBA",
+    "id": "c9044"
+  },
+  {
     "name": "Sephie",
     "id": "c9045"
   },
@@ -5375,6 +5438,10 @@
   {
     "name": "Faceless NPC 13",
     "id": "c952"
+  },
+  {
+    "name": "HIDDEN Faceless NPC 14",
+    "id": "c958"
   },
   {
     "name": "Freesia",
