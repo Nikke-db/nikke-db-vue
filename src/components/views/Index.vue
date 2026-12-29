@@ -17,7 +17,7 @@
         <br/><br/>
 
         <n-h2>The Origin</n-h2>
-        Nikke-db is a result of a wish in mid-2022, where handful of old friends and I wanted to catalogue the game onto the nikke wikia/fandom website but due to massive limitations it was decided to go with a full-on website. <br/>
+        Nikke-db is a result of a wish in mid-2022, where a handful of old friends and I wanted to catalogue the game onto the nikke wikia/fandom website but due to massive limitations it was decided to go with a full-on dedicated website. <br/>
         The old version of nikke-db is still available at <n-a target="_blank" href="https://nikke-db-legacy.pages.dev">https://nikke-db-legacy.pages.dev</n-a> for the curious minds, this is pretty much the image hoster for the current nikke-db. <br/>
         This decision was made during the first Korean exclusive CBT with just the L2D, then slowly evolved with the second global CBT with more characters, tools, gallery, etc. <br/>
         Extremely early into Nikke-db's existence, everyone else who wanted to work on it just dipped so I pretty much did it all on my own.
