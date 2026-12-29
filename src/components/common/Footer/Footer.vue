@@ -1,6 +1,6 @@
 <template>
   <n-card :bordered="false">
-    Nikke-DB | 2022 - {{ new Date().getFullYear() }} | By Koshirei |
+    Nikke-DB | 2022 - 2026 | By Koshirei |
     <RouterLink to="/credits">
       <n-a>Credits</n-a>
     </RouterLink>
